@@ -1,0 +1,122 @@
+"""All runtime settings come from environment variables (.env locally, Cloud Run env / Secret Manager in cloud).
+
+Switching from the local mocks to the real Meta sandbox / Google Ads test account / BigQuery / Firestore is
+done ONLY by changing these values. No code path checks "am I talking to a mock?".
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _env(name: str, default: str = "") -> str:
+    v = os.environ.get(name)
+    return default if v is None or v.strip() == "" else v.strip()
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    v = _env(name, "")
+    if not v:
+        return default
+    return v.lower() in {"1", "true", "yes", "on"}
+
+
+def _env_float(name: str, default: float) -> float:
+    v = _env(name, "")
+    return float(v) if v else default
+
+
+def today_ist() -> date:
+    return datetime.now(IST).date()
+
+
+@dataclass(frozen=True)
+class Settings:
+    # Gemini
+    gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY"))
+    use_vertex: bool = field(default_factory=lambda: _env_bool("GOOGLE_GENAI_USE_VERTEXAI", False))
+    gcp_project: str = field(default_factory=lambda: _env("GOOGLE_CLOUD_PROJECT"))
+    gcp_location: str = field(default_factory=lambda: _env("GOOGLE_CLOUD_LOCATION", "us-central1"))
+    live_model: str = field(default_factory=lambda: _env("LIVE_MODEL", "gemini-3.8-live"))
+    live_voice: str = field(default_factory=lambda: _env("LIVE_VOICE", "Kore"))
+    live_silence_ms: int = field(default_factory=lambda: int(_env_float("LIVE_SILENCE_MS", 700)))
+    live_thinking_level: str = field(default_factory=lambda: _env("LIVE_THINKING_LEVEL", ""))  # e.g. "low"; "" = default
+    text_model: str = field(default_factory=lambda: _env("TEXT_MODEL", "gemini-3.5-flash"))
+
+    # Meta Marketing API (Graph). Mock: http://127.0.0.1:8781/v27.0  Real: https://graph.facebook.com/v27.0
+    meta_graph_base: str = field(default_factory=lambda: _env("META_GRAPH_BASE", "http://127.0.0.1:8781/v27.0").rstrip("/"))
+    meta_access_token: str = field(default_factory=lambda: _env("META_ACCESS_TOKEN", "mock-meta-token"))
+    meta_ad_account_id: str = field(default_factory=lambda: _env("META_AD_ACCOUNT_ID", "act_1000000000000001"))
+    meta_page_id: str = field(default_factory=lambda: _env("META_PAGE_ID", ""))
+    meta_app_secret: str = field(default_factory=lambda: _env("META_APP_SECRET", ""))  # only if "Require App Secret" is on
+
+    # Google Ads API (REST). Mock: http://127.0.0.1:8782/v26  Real: https://googleads.googleapis.com/v26
+    google_ads_base: str = field(default_factory=lambda: _env("GOOGLE_ADS_BASE", "http://127.0.0.1:8782/v26").rstrip("/"))
+    google_ads_customer_id: str = field(default_factory=lambda: _env("GOOGLE_ADS_CUSTOMER_ID", "1234567890").replace("-", ""))
+    google_ads_login_customer_id: str = field(default_factory=lambda: _env("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "").replace("-", ""))
+    google_ads_developer_token: str = field(default_factory=lambda: _env("GOOGLE_ADS_DEVELOPER_TOKEN", ""))
+    google_oauth_token_url: str = field(default_factory=lambda: _env("GOOGLE_OAUTH_TOKEN_URL", "http://127.0.0.1:8782/token"))
+    google_oauth_client_id: str = field(default_factory=lambda: _env("GOOGLE_OAUTH_CLIENT_ID", "mock-client-id"))
+    google_oauth_client_secret: str = field(default_factory=lambda: _env("GOOGLE_OAUTH_CLIENT_SECRET", "mock-client-secret"))
+    google_oauth_refresh_token: str = field(default_factory=lambda: _env("GOOGLE_OAUTH_REFRESH_TOKEN", "mock-refresh-token"))
+    google_ads_enabled: bool = field(default_factory=lambda: _env_bool("GOOGLE_ADS_ENABLED", True))
+
+    # Data + audit
+    data_backend: str = field(default_factory=lambda: _env("DATA_BACKEND", "sqlite"))  # sqlite | bigquery
+    sqlite_path: str = field(default_factory=lambda: _env("SQLITE_PATH", str(ROOT / "var" / "adpilot.db")))
+    bq_dataset: str = field(default_factory=lambda: _env("BQ_DATASET", "adpilot"))
+    bq_table: str = field(default_factory=lambda: _env("BQ_TABLE", "ad_performance_daily"))
+    audit_backend: str = field(default_factory=lambda: _env("AUDIT_BACKEND", "jsonl"))  # jsonl | firestore
+    audit_path: str = field(default_factory=lambda: _env("AUDIT_PATH", str(ROOT / "var" / "audit.jsonl")))
+    firestore_collection: str = field(default_factory=lambda: _env("FIRESTORE_COLLECTION", "adpilot_audit"))
+    catalog_path: str = field(default_factory=lambda: _env("CATALOG_PATH", str(ROOT / "var" / "catalog.json")))
+    as_of: str = field(default_factory=lambda: _env("AS_OF", ""))  # YYYY-MM-DD; empty = today in IST
+
+    # Safety
+    proposal_ttl_s: float = field(default_factory=lambda: _env_float("PROPOSAL_TTL_S", 120.0))
+    max_budget_change_pct: float = field(default_factory=lambda: _env_float("MAX_BUDGET_CHANGE_PCT", 30.0))
+    min_daily_budget_minor: int = field(default_factory=lambda: int(_env_float("MIN_DAILY_BUDGET_MINOR", 50000)))  # ₹500
+    http_timeout_s: float = field(default_factory=lambda: _env_float("HTTP_TIMEOUT_S", 15.0))
+
+    # Server
+    operator_name: str = field(default_factory=lambda: _env("OPERATOR_NAME", "Media buyer"))
+    usd_inr: float = field(default_factory=lambda: _env_float("USD_INR", 84.0))
+
+    def as_of_date(self) -> date:
+        return date.fromisoformat(self.as_of) if self.as_of else today_ist()
+
+
+def load_dotenv(path: Path | None = None) -> None:
+    """Read KEY=VALUE lines from .env into os.environ WITHOUT overriding what the shell already set.
+
+    So every script (seed, load_data, the server, the deploy script) sees .env even when nobody ran
+    `set -a; . ./.env`. Handles quotes and trailing `# comments`. Skipped under pytest and in containers
+    (Cloud Run and Agent Engine get their settings from the deploy, and .env is never shipped)."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("ADPILOT_NO_DOTENV"):
+        return
+    path = path or ROOT / ".env"
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key, val = key.strip().removeprefix("export ").strip(), val.strip()
+        if val[:1] in "\"'" and val[:1] and val.count(val[0]) >= 2:
+            val = val[1:val.index(val[0], 1)]
+        else:
+            val = re.sub(r"(^|\s)#.*$", "", val).strip()  # "KEY=   # note" is empty, "a#b" stays
+        if key and key.replace("_", "").isalnum():
+            os.environ.setdefault(key, val)
+
+
+def load_settings() -> Settings:
+    load_dotenv()
+    return Settings()

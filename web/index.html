@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f7f6f3">
+  <title>AdPilot · Voice co-pilot for media buyers</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%231f5fbf'/%3E%3Cpath d='M16 8.5a3 3 0 0 0-3 3v4.5a3 3 0 0 0 6 0v-4.5a3 3 0 0 0-3-3zM10.5 15.5a5.5 5.5 0 0 0 11 0M16 21v3' stroke='%23fff' stroke-width='1.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1 class="brand-name">AdPilot</h1>
+      <p class="brand-sub">Voice co-pilot for media buyers</p>
+    </div>
+    <ul class="status" aria-label="System status">
+      <li class="status-conn" id="chip-conn" data-state="connecting">
+        <span class="dot" aria-hidden="true"></span><span id="conn-text">Connecting</span>
+      </li>
+      <li><span class="sr-only">Model </span><span id="chip-model">–</span></li>
+      <li>Meta: <span id="chip-meta">–</span></li>
+      <li>Google Ads: <span id="chip-gads">–</span></li>
+      <li>Data: <span id="chip-data">–</span></li>
+      <li>As of <span id="chip-asof">–</span></li>
+    </ul>
+  </header>
+
+  <div class="banner" id="banner" role="alert" hidden>
+    <p id="banner-text"></p>
+    <button type="button" class="btn btn-quiet" id="banner-reload">Reload</button>
+  </div>
+
+  <main class="console">
+    <section class="pane pane-talk" aria-labelledby="talk-title">
+      <div class="pane-head">
+        <h2 id="talk-title">Conversation</h2>
+      </div>
+      <ol class="feed" id="feed" aria-label="Conversation transcript">
+        <li class="feed-empty" id="feed-empty">
+          What you say and what AdPilot answers shows up here, word by word.
+        </li>
+      </ol>
+      <p class="sr-only" id="agent-said" aria-live="polite"></p>
+
+      <div class="dock">
+        <div class="notice" id="mic-error" role="alert" hidden>
+          <strong id="mic-error-title"></strong>
+          <span id="mic-error-text"></span>
+        </div>
+        <div class="voice">
+          <button type="button" class="mic" id="mic" data-state="idle" aria-pressed="false" aria-describedby="voice-label">
+            <span class="mic-halo" aria-hidden="true"></span>
+            <svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM18.5 11a6.5 6.5 0 0 1-13 0M12 17.5V21M8.5 21h7"></path>
+            </svg>
+            <span class="sr-only">Talk to AdPilot</span>
+          </button>
+          <div class="voice-meta">
+            <p class="voice-label" id="voice-label">Ready</p>
+            <p class="voice-hint" id="voice-hint">Press the mic or Space to talk.</p>
+          </div>
+          <div class="meter" id="meter" data-source="none" aria-hidden="true">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+        <form class="ask" id="ask" autocomplete="off">
+          <label class="sr-only" for="ask-input">Type a question</label>
+          <input id="ask-input" name="q" type="text" maxlength="2000" placeholder="Ask, or answer yes / no">
+          <button type="submit" class="btn btn-quiet">Send</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="pane pane-work" aria-label="Diagnosis and approval">
+      <article class="card findings" id="findings" aria-labelledby="findings-title">
+        <div class="card-head">
+          <h2 id="findings-title">Diagnosis</h2>
+          <span class="card-aside" id="findings-day"></span>
+        </div>
+        <div class="card-body" id="findings-body">
+          <div class="welcome">
+            <p class="welcome-lead">Ask why a campaign’s numbers moved.</p>
+            <p class="welcome-sub">Press the mic and say it, in English or Hinglish, or pick a question:</p>
+            <ul class="try" aria-label="Example questions">
+              <li><button type="button" class="try-q" data-q="Why did the Wedding Season Sale ROAS drop yesterday?">
+                <span class="try-text">Why did the Wedding Season Sale ROAS drop yesterday?</span><span class="try-note">English</span>
+              </button></li>
+              <li><button type="button" class="try-q" data-q="Wedding Season Sale ka ROAS kal kyun gira?">
+                <span class="try-text">Wedding Season Sale ka ROAS kal kyun gira?</span><span class="try-note">Hinglish</span>
+              </button></li>
+              <li><button type="button" class="try-q" data-q="Undo karo">
+                <span class="try-text">Undo karo</span><span class="try-note">Reverses the last change</span>
+              </button></li>
+            </ul>
+            <p class="welcome-rule">Nothing changes on Meta or Google Ads until you say yes.</p>
+          </div>
+        </div>
+      </article>
+
+      <article class="approval" id="approval" data-state="NONE" aria-labelledby="approval-title">
+        <div class="approval-head">
+          <div class="approval-status" aria-live="polite" aria-atomic="true">
+            <span class="stamp" id="approval-stamp"></span>
+            <h2 id="approval-title">Nothing to approve</h2>
+          </div>
+          <div class="approval-timer" id="approval-timer"></div>
+        </div>
+        <div class="approval-body" id="approval-body">
+          <p class="empty">When AdPilot proposes a change, it waits here for your yes or no.</p>
+        </div>
+      </article>
+    </section>
+
+    <aside class="pane pane-side" aria-label="Measurements and action log">
+      <article class="card metrics" id="metrics" aria-labelledby="metrics-title">
+        <div class="card-head">
+          <h2 id="metrics-title">Measured this cycle</h2>
+          <span class="card-aside" id="metrics-state"></span>
+        </div>
+        <div class="card-body" id="metrics-body">
+          <p class="empty">Latency, tokens and cost of each question, from question to change.</p>
+        </div>
+      </article>
+
+      <article class="card log" id="log" aria-labelledby="log-title">
+        <div class="card-head">
+          <h2 id="log-title">Action log</h2>
+          <span class="card-aside">IST</span>
+        </div>
+        <ol class="log-list" id="log-list" aria-label="Audit records, newest first">
+          <li class="empty" id="log-empty">Every proposal, approval and change is recorded here.</li>
+        </ol>
+      </article>
+    </aside>
+  </main>
+</body>
+</html>

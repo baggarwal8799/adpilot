@@ -1,0 +1,19 @@
+# What `gcloud run deploy --source .` uploads. Without this file gcloud would use .gitignore, which drops
+# var/catalog.json (written by the seed step and needed by the Dockerfile).
+.gcloudignore
+.git
+.gitignore
+.env
+.env.*
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+var/*
+!var/catalog.json
+spikes/
+submission/
+tests/
+docs/
+deck/
+*.zip

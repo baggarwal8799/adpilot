@@ -1,0 +1,54 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*-key.json
+service-account*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Local data, recordings, test output (rebuilt by the scripts)
+var/
+*.db
+*.log
+*.pcm
+*.wav
+
+# Build and work folders
+spikes/
+submission/
+deck/preview/
+node_modules/
+*.zip
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Cloud handoff bundle (service-account key)
+adpilot-handoff.tgz
+*.tgz
+
+SETUP.md
+GITHUB.md
+PLAN.md
+VIDEO_SCRIPT.md
+START_HERE.md
+deck/
+docs/gemini-live-adk-research.md
+scripts/package.sh
+scripts/cloud_handoff.sh
+scripts/fill_docs_numbers.py
+scripts/make_video.py
+*.patch

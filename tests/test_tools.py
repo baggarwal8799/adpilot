@@ -1,0 +1,261 @@
+"""AgentTools over real generated data (SQLite) and fake platforms built from the same catalog."""
+from datetime import date
+
+import pytest
+
+from adpilot.audit import AuditLog
+from adpilot.config import Settings
+from adpilot.data.catalog import catalog_from_scenario
+from adpilot.data.simulate import generate_rows
+from adpilot.data.store import PerformanceStore, load_sqlite
+from adpilot.gate import ActionGate
+from adpilot.tools import SCENARIO, AgentTools, _whole_rupees_toward
+from tests.fakes import FakePlatform, adset, say
+
+AS_OF = date(2026, 12, 6)
+CULPRITS = {"WS | Women 25-44 | Metros | Video 07", "WS | Men 25-44 | Metros | Video 07", "WS | Lookalike 1% Buyers | Video 07"}
+
+
+async def no_sleep(_):
+    return None
+
+
+class Hooks:
+    def __init__(self):
+        self.events = []
+
+    async def on_findings(self, d):
+        self.events.append(("findings", d))
+
+    async def on_proposal(self, p):
+        self.events.append(("proposal", p))
+
+    async def on_executed(self, p, a, v):
+        self.events.append(("executed", p, a, v))
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("SQLITE_PATH", str(tmp_path / "a.db"))
+    monkeypatch.setenv("AUDIT_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.setenv("AS_OF", AS_OF.isoformat())
+    s = Settings()
+    cat = catalog_from_scenario(SCENARIO)
+    load_sqlite(generate_rows(cat, AS_OF), s.sqlite_path)
+    meta = FakePlatform("meta", [adset(a["id"], a["name"], budget=a["daily_budget_minor"], campaign=c["id"])
+                                 for c in cat["meta"]["campaigns"] for a in c["adsets"]])
+    gads = FakePlatform("google_ads", [adset(g["id"], g["name"], budget=None, campaign=c["id"], platform="google_ads")
+                                       for c in cat["google_ads"]["campaigns"] for g in c["ad_groups"]])
+    plats = {"meta": meta, "google_ads": gads}
+    gate = ActionGate(plats, AuditLog(s), s, sleep=no_sleep)
+    hooks = Hooks()
+    t = AgentTools(s, PerformanceStore(s), plats, gate, cat, hooks={"session": hooks})
+    return t, meta, hooks
+
+
+async def test_declarations_match_dispatch(env):
+    t, *_ = env
+    names = {d.name for d in t.declarations()}
+    assert names == {"list_campaigns", "get_performance", "diagnose_roas_change", "get_ad_set_status",
+                     "propose_action", "execute_approved_action", "propose_undo"}
+
+
+async def test_diagnose_names_culprits_and_hooks_ui(env):
+    t, meta, hooks = env
+    r = await t.dispatch("diagnose_roas_change", {"campaign": "diwali sale", "day": "yesterday"})
+    assert r["ok"], r
+    names = {a["name"] for a in r["recommended_actions"]}
+    assert names == CULPRITS
+    assert all(a["current_status"] == "ACTIVE" for a in r["recommended_actions"])
+    assert r["shared_creative"]["creative_id"] == "WS-VID-07"
+    assert "spend_spoken" in r["cause_impact"]
+    assert "ad_sets" not in r  # the big table goes to the UI only
+    assert hooks.events[0][0] == "findings" and hooks.events[0][1]["ad_sets"]
+
+
+async def test_diagnose_hinglish_kal_and_devanagari(env):
+    t, *_ = env
+    for camp, day in [("Wedding Season Sale", "kal"), ("दिवाली सेल", "yesterday"), ("ईयर एंड सेल", "kal")]:
+        r = await t.dispatch("diagnose_roas_change", {"campaign": camp, "day": day})
+        assert r["ok"], (camp, day, r)
+
+
+@pytest.mark.parametrize("old_name", ["Diwali Sale", "diwali", "Diwali"])
+async def test_old_campaign_name_answers_with_the_new_one(env, old_name):
+    """Recorded clips say "Why did the Diwali Sale ROAS drop yesterday?": the alias finds the Wedding Season Sale."""
+    t, *_ = env
+    r = await t.dispatch("diagnose_roas_change", {"campaign": old_name, "day": "yesterday"})
+    assert r["ok"] and r["campaign_name"] == "Wedding Season Sale", r
+    assert {a["name"] for a in r["recommended_actions"]} == CULPRITS
+    r = await t.dispatch("get_performance", {"campaign": "Search Diwali Gifting", "period": "yesterday"})
+    assert r["ok"] and r["campaign"] == "Search - Wedding Gifting", r
+    listed = await t.dispatch("list_campaigns", {})
+    # older names appear only as also_called, so the model can match "Diwali Sale" but answers with the current name
+    assert all("Diwali" not in c["name"] for c in listed["campaigns"])
+    assert "Diwali Sale" in next(c for c in listed["campaigns"] if c["name"] == "Wedding Season Sale")["also_called"]
+
+
+def test_catalog_seeded_without_aliases_gets_them_from_the_scenario():
+    cat = catalog_from_scenario(SCENARIO)
+    for p in ("meta", "google_ads"):
+        for c in cat[p]["campaigns"]:
+            c.pop("aliases", None)
+    refs = {c["name"]: c.get("aliases") for c in AgentTools._index_campaigns(cat)}
+    assert refs["Wedding Season Sale"] == ["Diwali Sale", "Diwali", "Year-End Sale", "Year End"]
+    assert refs["Search - Wedding Gifting"] == ["Search - Diwali Gifting", "Search - Year-End Gifting"]
+    assert refs["Always-on Prospecting"] is None
+
+
+async def test_unknown_and_future(env):
+    t, *_ = env
+    r = await t.dispatch("diagnose_roas_change", {"campaign": "Holi Mega Sale"})
+    assert not r["ok"] and "Campaigns are" in r["error"]
+    r = await t.dispatch("get_performance", {"campaign": "Wedding Season Sale", "period": "2027-05-01 to 2027-05-02"})
+    assert not r["ok"]
+
+
+async def test_full_flow_through_tools(env):
+    t, meta, hooks = env
+    d = await t.dispatch("diagnose_roas_change", {"campaign": "Wedding Season Sale"})
+    ids = [a["object_id"] for a in d["recommended_actions"]]
+    p = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ids, "reason": "ROAS 0.72"})
+    assert p["ok"] and len(p["items"]) == 3
+    r = await t.dispatch("execute_approved_action", {"proposal_id": p["proposal_id"]})
+    assert not r["ok"] and "not clearly approved" in r["error"]  # the model cannot self-approve
+    await say(t.gate, "haan kar do")
+    r = await t.dispatch("execute_approved_action", {"proposal_id": p["proposal_id"]})
+    assert r["ok"] and r["state"] == "DONE"
+    assert {meta.objects[i].status for i in ids} == {"PAUSED"}
+    assert hooks.events[-1][0] == "executed" and hooks.events[-1][2] is not None
+    # a second diagnosis now reports the culprits as already paused
+    d2 = await t.dispatch("diagnose_roas_change", {"campaign": "Wedding Season Sale"})
+    assert {a["current_status"] for a in d2["recommended_actions"]} == {"PAUSED"}
+    u = await t.dispatch("propose_undo", {})
+    assert u["ok"] and u["kind"] == "undo"
+
+
+async def test_propose_by_name_and_unknown(env):
+    t, *_ = env
+    p = await t.dispatch("propose_action", {"action": "pause", "ad_set_ids": ["WS | Men 25-44 | Metros | Video 07", "nope"], "reason": "x"})
+    assert p["ok"] and len(p["items"]) == 1 and "nope" in p["notes"][-1]
+    p = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ["nope"], "reason": "x"})
+    assert not p["ok"]
+    p = await t.dispatch("propose_action", {"action": "DELETE", "ad_set_ids": ["x"], "reason": "x"})
+    assert not p["ok"]
+
+
+async def test_budget_proposal_rounds_and_limits(env):
+    t, meta, _ = env
+    rt = next(o for o in meta.objects.values() if "Retargeting" in o.name)
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [rt.id], "reason": "x", "budget_change_pct": -20})
+    assert p["ok"] and p["items"][0]["new_daily_budget"] == "₹8,000"
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [rt.id], "reason": "x", "budget_change_pct": -80})
+    assert p["ok"] and p["items"][0]["new_daily_budget"] == "₹7,000"  # capped at the 30% limit, and said so
+    assert any("capped at -30%" in n for n in p["notes"])
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [rt.id], "reason": "x"})
+    assert not p["ok"]
+
+
+@pytest.mark.parametrize("pct, expected", [(30, "₹1,319"), (-30, "₹711")])
+async def test_budget_rounds_toward_current_so_30pct_stays_within_limit(env, pct, expected):
+    # ₹1,015 +30% = ₹1,319.50 and -30% = ₹710.50: rounding to the nearest rupee gives ₹1,320 / ₹710, both
+    # just over 30% and refused by the gate. Rounding toward the current budget keeps them inside the limit.
+    t, meta, _ = env
+    rt = next(o for o in meta.objects.values() if "Retargeting" in o.name)
+    rt.daily_budget_minor = 101500
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [rt.id], "reason": "x", "budget_change_pct": pct})
+    assert p["ok"], p
+    assert p["items"][0]["new_daily_budget"] == expected
+
+
+def test_whole_rupees_toward_never_exceeds_requested_change():
+    for rupees in range(500, 5000, 7):
+        for pct in (30, -30, 29.9, -29.9, 10, -10, 0.1, -0.1):
+            cur = rupees * 100
+            new = _whole_rupees_toward(cur, pct)
+            assert new % 100 == 0
+            assert abs(new - cur) / cur * 100 <= abs(pct) + 1e-9, (cur, pct, new)
+    assert _whole_rupees_toward(51500, 30) == 66900  # ₹515 +30% → ₹669, not ₹670 (+30.1%)
+
+
+async def test_google_ad_group_budget_refused(env):
+    t, *_ = env
+    g = next(o for o in t.objects.values() if o["platform"] == "google_ads")
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [g["id"]], "reason": "x", "budget_change_pct": -10})
+    assert not p["ok"]
+
+
+async def test_bad_args_and_unknown_tool(env):
+    t, *_ = env
+    assert not (await t.dispatch("drop_table", {}))["ok"]
+    r = await t.dispatch("diagnose_roas_change", {"campaign": "Wedding Season Sale", "evil": "x"})
+    assert r["ok"]  # unknown args are dropped, not passed through
+    assert not (await t.dispatch("diagnose_roas_change", {}))["ok"]
+
+
+async def test_performance_account_and_campaign(env):
+    t, *_ = env
+    r = await t.dispatch("get_performance", {"period": "last 7 days"})
+    assert r["ok"] and r["overview"]["campaigns"]
+    r = await t.dispatch("get_performance", {"campaign": "Always-on Prospecting", "period": "last 30 days"})
+    assert r["ok"] and r["ad_sets"] and "spend_inr" in r["summary"]
+    r = await t.dispatch("get_performance", {"campaign": "Wedding Season Sale", "period": "today"})
+    assert r["ok"] and r["period_note"]
+
+
+async def test_platform_errors_are_spoken_plainly(env):
+    t, meta, _ = env
+    from adpilot.platforms.base import PlatformError
+    meta.fail_reads = PlatformError("meta", "auth", "Error validating access token", code=190, subcode=463)
+    r = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ["WS | Men 25-44 | Metros | Video 07"], "reason": "x"})
+    assert not r["ok"] and "access token" in r["error"] and "Reconnect" in r["error"]
+
+
+async def test_diagnosis_never_guesses_status_when_platform_unreachable(env):
+    """Reads fail (expired token): the model must be told the status is unknown, never that the ad sets are paused."""
+    t, meta, _ = env
+    from adpilot.platforms.base import PlatformError
+    meta.fail_reads = PlatformError("meta", "auth", "Error validating access token", code=190, subcode=463)
+    r = await t.dispatch("diagnose_roas_change", {"campaign": "diwali sale", "day": "yesterday"})
+    assert r["ok"] and r.get("live_status_error")
+    assert "already paused" not in r["next_step"] and "Do NOT say they are paused" in r["next_step"]
+
+
+async def test_diagnosis_gives_the_days_on_the_new_creative_to_speak(env):
+    t, *_ = env
+    r = await t.dispatch("diagnose_roas_change", {"campaign": "wedding season sale", "day": "yesterday"})
+    sc = r["shared_creative"]
+    from datetime import date
+    assert sc["days_on_new_creative"] >= 1
+    assert sc["days_on_new_creative"] == (date.fromisoformat(r["target_day"]) - date.fromisoformat(sc["switched_on"])).days + 1
+
+
+async def test_diagnosis_creates_the_pause_proposal_itself_and_changes_nothing(env):
+    t, meta, hooks = env
+    r = await t.dispatch("diagnose_roas_change", {"campaign": "wedding season sale", "day": "yesterday"})
+    assert r["proposal"]["proposal_id"] and "Do NOT call propose_action" in r["next_step"]
+    assert {i["name"] for i in r["proposal"]["items"]} == CULPRITS
+    assert t.gate.current().state == "PENDING"
+    assert not [c for c in meta.calls if c[0] == "write"]
+
+
+async def test_diagnosis_survives_a_failed_read_while_proposing(env):
+    t, meta, hooks = env
+    from adpilot.platforms.base import PlatformError
+    orig, n = meta.get_ad_set, {"c": 0}
+
+    async def flaky(i):
+        n["c"] += 1
+        if n["c"] > 3:  # the live-status reads succeed, the re-read inside the proposal fails
+            raise PlatformError("meta", "rate_limit", "too many calls", code=17)
+        return await orig(i)
+    meta.get_ad_set = flaky
+    r = await t.dispatch("diagnose_roas_change", {"campaign": "wedding season sale", "day": "yesterday"})
+    assert r["ok"] and "proposal" not in r and "propose_action" in r["next_step"]
+
+
+async def test_list_campaigns_shows_older_names(env):
+    t, meta, _ = env
+    r = await t.dispatch("list_campaigns", {})
+    ws = next(c for c in r["campaigns"] if c["name"] == "Wedding Season Sale")
+    assert "Diwali Sale" in ws.get("also_called", [])

@@ -1,0 +1,12 @@
+.env
+.env.*
+.venv
+__pycache__
+var/*.db
+var/*.jsonl
+var/mock_*.json
+spikes
+tests
+build
+docs
+*.pcm

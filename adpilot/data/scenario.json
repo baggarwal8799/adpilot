@@ -1,0 +1,34 @@
+{
+  "brand": "Veda Naturals",
+  "currency": "INR",
+  "note": "Fictional brand. Roles drive the simulated performance: culprit = switched to creative WS-VID-07 two days before AS_OF and collapsed yesterday; healthy = stable; weak_stable = consistently a bit below average, NOT a drop (distractor). Keys (ds_*, g_gift) are internal and kept from the earlier campaign name so the scenario ids, and so the simulated numbers, stay the same. aliases = older names buyers may still say; they resolve to the campaign's current name.",
+  "meta": {
+    "campaigns": [
+      {"key": "ds", "name": "Wedding Season Sale", "aliases": ["Diwali Sale", "Diwali", "Year-End Sale", "Year End"], "objective": "OUTCOME_SALES", "adsets": [
+        {"key": "ds_w", "name": "WS | Women 25-44 | Metros | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit"},
+        {"key": "ds_m", "name": "WS | Men 25-44 | Metros | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit"},
+        {"key": "ds_lal", "name": "WS | Lookalike 1% Buyers | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit"},
+        {"key": "ds_rt", "name": "WS | Retargeting 30d | Carousel 03", "daily_budget_inr": 10000, "creative": "WS-CAR-03", "role": "healthy"},
+        {"key": "ds_broad", "name": "WS | Broad India | Static 11", "daily_budget_inr": 12000, "creative": "WS-STA-11", "role": "healthy"},
+        {"key": "ds_gift", "name": "WS | Gifting Interests | Static 11", "daily_budget_inr": 8000, "creative": "WS-STA-11", "role": "healthy"}
+      ]},
+      {"key": "ao", "name": "Always-on Prospecting", "objective": "OUTCOME_SALES", "adsets": [
+        {"key": "ao_ayur", "name": "AO | Ayurveda Interest | UGC 02", "daily_budget_inr": 9000, "creative": "AO-UGC-02", "role": "healthy"},
+        {"key": "ao_yoga", "name": "AO | Yoga & Wellness | UGC 05", "daily_budget_inr": 7000, "creative": "AO-UGC-05", "role": "healthy"},
+        {"key": "ao_adv", "name": "AO | Advantage+ Audience | Static 09", "daily_budget_inr": 11000, "creative": "AO-STA-09", "role": "weak_stable"}
+      ]}
+    ]
+  },
+  "google_ads": {
+    "campaigns": [
+      {"key": "g_brand", "name": "Search - Brand", "daily_budget_inr": 6000, "ad_groups": [
+        {"key": "g_brand_exact", "name": "Brand - Exact", "role": "healthy"},
+        {"key": "g_brand_phrase", "name": "Brand - Phrase", "role": "healthy"}
+      ]},
+      {"key": "g_gift", "name": "Search - Wedding Gifting", "aliases": ["Search - Diwali Gifting", "Search - Year-End Gifting"], "daily_budget_inr": 9000, "ad_groups": [
+        {"key": "g_gift_hamper", "name": "Gift Hampers", "role": "healthy"},
+        {"key": "g_gift_ayur", "name": "Ayurvedic Gifts", "role": "weak_stable"}
+      ]}
+    ]
+  }
+}
