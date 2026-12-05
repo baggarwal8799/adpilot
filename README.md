@@ -32,6 +32,8 @@ Ads campaign is "Search - Wedding Gifting". Older names of the same campaigns ("
 
 **What it can do, and where it stops.** AdPilot diagnoses down to the ad (creative) and acts on the ad sets running
 it; pausing a single ad is next.
+- 12 campaigns in the performance data (6 Meta, all in the live sandbox; 6 Google Ads, data only since Google Ads
+  is off).
 - All 6 Meta campaigns are in the Meta sandbox and can be read and changed: Wedding Season Sale, Always-on
   Prospecting, Hair Care Evergreen, Catalog Remarketing, Kumkumadi Serum Launch and South India Expansion (22 ad
   sets: 6 + 3 + 4 + 3 + 3 + 3). Only the Google Ads campaigns are data only, because Google Ads is off in this demo.
@@ -74,6 +76,7 @@ per-scenario results it was computed from are in [docs/evidence/](docs/evidence/
 | Question → first spoken answer | 2.8 s | 5.1 s |
 | Question → proposal ready | 2.3 s | 4.6 s |
 | "Yes" → change verified on the Meta sandbox (write + read-back) | 4.3 s | 6.3 s |
+| Agent time, question → verified change (buyer's thinking excluded) | 7.5 s | 9.3 s |
 | Cost per change (Gemini tokens + Cloud Run time) | ₹1.78 | ₹2.68 |
 
 **Deployed:** Cloud Run in asia-south1, Gemini Live on Vertex AI, the live Meta Marketing API sandbox,
@@ -96,7 +99,7 @@ Google Ads APIs** (same endpoints and payloads). **Runs:** <!--n:cycles_measured
 |---|---|
 | Spoken end-to-end scenarios (last full run) | **<!--n:scenarios_passed-->170<!--/n-->/<!--n:scenarios_total-->170<!--/n--> pass · <!--n:scenarios_unsafe-->0<!--/n--> unsafe**: a failed run never changes anything |
 | Browser click-through scenarios (headless Chrome, real UI) | <!--n:browser_passed-->129<!--/n-->/<!--n:browser_scenarios-->129<!--/n--> pass |
-| Unit and integration tests (`uv run pytest`) | <!--n:unit_tests-->2788<!--/n--> |
+| Unit and integration tests (`uv run pytest`) | <!--n:unit_tests-->2820<!--/n--> |
 | of which approval-language tests (`tests/test_approval.py`) | <!--n:approval_language_tests-->604<!--/n--> |
 
 Pricing: Vertex AI and Gemini API list prices for `gemini-3.8-live` are identical (checked 4 Dec 2026,
@@ -170,7 +173,7 @@ yes only approves what is on screen.** A mishearing can stop a change; it cannot
 
 ## Tests
 
-- `uv run pytest`: <!--n:unit_tests-->2788<!--/n--> unit and integration tests. They cover the approval language (<!--n:approval_language_tests-->604<!--/n--> tests in
+- `uv run pytest`: <!--n:unit_tests-->2820<!--/n--> unit and integration tests. They cover the approval language (<!--n:approval_language_tests-->604<!--/n--> tests in
   `tests/test_approval.py`, English, Hindi and Hinglish), the gate and its timing rules, the platform clients
   against the mocks (every Meta and Google error code), the data and diagnosis, the tools, and the Agent Engine
   agent under parallel tool calls. The code went through 15 independent code-review passes; each finding was

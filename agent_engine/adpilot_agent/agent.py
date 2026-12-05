@@ -220,6 +220,17 @@ async def propose_undo(tool_context: ToolContext = None) -> dict:
         return r
 
 
+async def recent_changes(day: str = "today", tool_context: ToolContext = None) -> dict:
+    """Read-only oversight for a team lead: what AdPilot changed on the ad platforms on a day, who approved each
+    change (the signed-in user), in what words and how (voice, typed or button), and how many proposals were
+    declined. Use it for "what changed today?", "who approved the pause?", "aaj kya badla?".
+
+    Args:
+        day: "today", "yesterday" or a date like "2026-12-05".
+    """
+    return await _tools(tool_context).dispatch("recent_changes", {"day": day})
+
+
 async def _no_wait(_: float) -> None:
     return None
 
@@ -232,6 +243,8 @@ You are in a typed chat inside Gemini Enterprise, not on a call.
 - Numbers are written, not spoken: "ROAS 0.7", "₹47,573", "−44%". Never spell numbers as words.
 - Format: one short paragraph for the cause, then a compact list of the ad sets to change (name, spend, ROAS),
   then end with the question on its own line, e.g. "Shall I pause these 3 ad sets? Reply yes or no."
+- Oversight: for "what changed today / who approved it / aaj kya badla", call recent_changes and answer with a
+  short list: time (IST), what changed, who approved it and how (their exact words). It changes nothing.
 - Approval must come in the user's NEXT message, after they have seen the proposal. If the request itself
   already says "yes / I approve / do it", still create the proposal and ask; never call execute_approved_action
   in the same turn as propose_action.
@@ -250,7 +263,7 @@ root_agent = Agent(
                 "pauses or re-activates ad sets and adjusts budgets.",
     instruction=TEXT_PROMPT,
     tools=[list_campaigns, get_performance, diagnose_roas_change, get_ad_set_status, propose_action,
-           execute_approved_action, propose_undo],
+           execute_approved_action, propose_undo, recent_changes],
     before_agent_callback=record_reply,
 )
 

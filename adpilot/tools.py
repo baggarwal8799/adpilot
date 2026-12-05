@@ -15,14 +15,14 @@ import logging
 import re
 import os
 import tempfile
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from google.genai import types
 
 from . import analytics as an
-from .config import ROOT, Settings
+from .config import IST, ROOT, Settings
 from .data.catalog import Catalog, catalog_from_scenario, load_catalog, scenario_aliases, with_reporting_only
 from .data.store import PerformanceStore
 from .gate import ActionGate, GateError, ItemSpec
@@ -393,6 +393,44 @@ class AgentTools:
                     "call, and a yes still goes ahead."] if losing else []),
                 "next_step": "Ask the user a clear yes/no question. Do not execute until they answer."}
 
+    async def recent_changes(self, day: str = "today") -> dict:
+        """Read-only oversight: what was changed on the ad platforms on a day, who approved each change, in what
+        words and how (voice, typed, button), from the audit log. Also counts the proposals people said no to."""
+        day = (day or "today").strip().lower()
+        today = datetime.now(IST).date()
+        if day in ("today", "aaj"):
+            want = today
+        elif day in ("yesterday", "kal"):
+            want = today - timedelta(days=1)
+        else:
+            try:
+                want = date.fromisoformat(day)
+            except ValueError:
+                return {"ok": False, "error": "Say 'today', 'yesterday' or a date like 2026-12-05."}
+        recs = [r for r in await self.gate.audit.read_recent() if str(r.get("at_ist", "")).startswith(want.isoformat())]
+        changes, denied = [], 0
+        for r in recs:
+            ev = r.get("event")
+            if ev == "execution_finished":
+                p = r.get("proposal") or {}
+                done = [i for i in p.get("items", []) if i.get("result") == "done"]
+                if not done:
+                    continue
+                changes.append({"time_ist": str(r.get("at_ist", ""))[11:16], "approved_by": r.get("actor") or "unknown",
+                                "approved_with": p.get("approval_text", ""), "via": p.get("approval_source", ""),
+                                "kind": p.get("kind", "change"),
+                                "changes": [f"{i.get('action', '').lower()} {i.get('name', '')}" for i in done]})
+            elif ev == "demo_reset":
+                changes.append({"time_ist": str(r.get("at_ist", ""))[11:16], "approved_by": "automatic demo reset",
+                                "approved_with": "", "via": "page closed", "kind": "reset",
+                                "changes": [f"restore {n}" for n in (r.get("restored") or [])] or ["restore"]})
+            elif ev == "approval_deny":
+                denied += 1
+        return {"ok": True, "day": want.isoformat(), "changes": changes[-20:], "changes_total": len(changes),
+                "proposals_declined": denied,
+                "note": "Each change ran only after the named person approved it. approved_by is the signed-in user "
+                        "(in the voice demo, the operator name). Times are IST. If there are no changes, say so."}
+
     async def _ads_named(self, refs: list[str]) -> dict[str, list[str]]:
         """Which of these names are ads (creatives, e.g. "Video 07" / "WS-VID-07"), with the ad sets that ran them in
         the last 7 days. Read from the performance data (cached); any failure just means none."""
@@ -453,7 +491,7 @@ class AgentTools:
             "list_campaigns": self.list_campaigns, "get_performance": self.get_performance,
             "diagnose_roas_change": self.diagnose_roas_change, "get_ad_set_status": self.get_ad_set_status,
             "propose_action": self.propose_action, "execute_approved_action": self.execute_approved_action,
-            "propose_undo": self.propose_undo,
+            "propose_undo": self.propose_undo, "recent_changes": self.recent_changes,
         }.get(name)
         if fn is None:
             return {"ok": False, "error": f"Unknown tool {name}."}
@@ -509,6 +547,12 @@ class AgentTools:
             types.FunctionDeclaration(
                 name="propose_undo", description="Prepare the reverse of the last completed change (needs a yes/no like any change).",
                 parameters=S(type=T.OBJECT, properties={})),
+            types.FunctionDeclaration(
+                name="recent_changes",
+                description="Read-only. What was changed on a day, who approved each change, in what words and how; and how many proposals were declined. For 'what changed today?', 'aaj kya badla?'.",
+                parameters=S(type=T.OBJECT, properties={
+                    "day": S(type=T.STRING, description="'today', 'yesterday' or 'YYYY-MM-DD'."),
+                })),
         ]
 
 

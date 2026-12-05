@@ -60,6 +60,35 @@ class AuditLog:
                 log.debug("audit listener failed: %s", e)
         return rec
 
+    async def read_recent(self, limit: int = 300) -> list[dict]:
+        """The newest audit records (oldest first), from the store itself, so another process (the Cloud Run app,
+        a Gemini Enterprise session) sees the same history. Read-only; any failure returns this process's tail."""
+        try:
+            if self.backend == "jsonl":
+                recs = await asyncio.to_thread(self._tail_jsonl, limit)
+            else:
+                from google.cloud import firestore  # imported lazily: not needed locally
+
+                q = self._fs.collection(self.collection).order_by(
+                    "at_ist", direction=firestore.Query.DESCENDING).limit(limit)
+                recs = [d.to_dict() for d in await asyncio.to_thread(lambda: list(q.stream()))][::-1]
+            return recs
+        except Exception as e:
+            log.warning("audit read failed: %s", e)
+            return list(self.recent[-limit:])
+
+    def _tail_jsonl(self, limit: int) -> list[dict]:
+        if not self.path.exists():
+            return []
+        lines = self.path.read_text(encoding="utf-8").splitlines()[-limit:]
+        out = []
+        for line in lines:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
+
     def _append_jsonl(self, rec: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(rec, ensure_ascii=False, default=str)

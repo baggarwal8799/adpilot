@@ -18,7 +18,7 @@ Environment: local run: real Gemini Live (gemini-3.8-live) + local mocks of the 
 | agent_time_s_p50 | 3.32 |
 | cost_inr_p50 | 2.4 |
 | cost_inr_p90 | 3.03 |
-| unit_tests | 2788 |
+| unit_tests | 2820 |
 | approval_language_tests | 604 |
 | browser_scenarios | 129 |
 | browser_passed | 129 |

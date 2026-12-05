@@ -1225,7 +1225,7 @@ function renderMetrics() {
   const history = older.length ? h('div', { class: 'history' },
     h('div', { class: 'm-k' }, 'Earlier cycles'),
     h('ul', {}, older.map(({ report: o, at }) => h('li', { class: 'hist' },
-      h('span', {}, istClock(at)),
+      h('span', {}, istClock(o.started_wall_ist || at)), // the cycle's own time (a replay renders later)
       h('span', { class: 'hist-outcome' }, outcomeWord(o)),
       h('span', {}, fmtDur(o.latency_s?.agent_time_question_to_action)),
       h('span', {}, num(o.cost?.total_inr) === undefined ? '–' : inrCost.format(num(o.cost.total_inr))))))) : null;

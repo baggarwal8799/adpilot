@@ -57,7 +57,7 @@ async def test_declarations_match_dispatch(env):
     t, *_ = env
     names = {d.name for d in t.declarations()}
     assert names == {"list_campaigns", "get_performance", "diagnose_roas_change", "get_ad_set_status",
-                     "propose_action", "execute_approved_action", "propose_undo"}
+                     "propose_action", "execute_approved_action", "propose_undo", "recent_changes"}
 
 
 async def test_diagnose_names_culprits_and_hooks_ui(env):
@@ -431,3 +431,39 @@ async def test_list_campaigns_names_each_campaigns_ads(env):
     r = await t.dispatch("list_campaigns", {})
     ws = next(c for c in r["campaigns"] if c["name"] == "Wedding Season Sale")
     assert "Video 07" in ws.get("ads", []) and "is an ad, not an ad set" in r["note"]
+
+
+async def test_recent_changes_lists_who_approved_what_today(env):
+    """Gemini Enterprise oversight: "what changed today and who approved it?" comes from the audit log."""
+    t, meta, _ = env
+    rt = next(o for o in meta.objects.values() if "Retargeting" in o.name)
+    p = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": [rt.id], "reason": "x"})
+    await t.gate.record_user_utterance("yes, pause it", source="text")
+    await t.dispatch("execute_approved_action", {"proposal_id": p["proposal_id"]})
+    r = await t.dispatch("recent_changes", {"day": "today"})
+    assert r["ok"] and r["changes_total"] >= 1
+    last = r["changes"][-1]
+    assert last["approved_with"] == "yes, pause it" and last["via"] and any("Retargeting" in c for c in last["changes"])
+    assert last["approved_by"]
+
+
+async def test_recent_changes_counts_declines_and_rejects_bad_days(env):
+    t, meta, _ = env
+    rt = next(o for o in meta.objects.values() if "Retargeting" in o.name)
+    await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": [rt.id], "reason": "x"})
+    await t.gate.record_user_utterance("no, leave it", source="text")
+    r = await t.dispatch("recent_changes", {})
+    assert r["ok"] and r["proposals_declined"] == 1 and r["changes_total"] == 0
+    assert not (await t.dispatch("recent_changes", {"day": "last week"}))["ok"]
+    assert (await t.dispatch("recent_changes", {"day": "2001-01-01"}))["changes_total"] == 0
+
+
+async def test_audit_read_recent_survives_a_broken_store(tmp_path, monkeypatch):
+    from adpilot.audit import AuditLog
+    from adpilot.config import Settings
+    monkeypatch.setenv("AUDIT_PATH", str(tmp_path / "a.jsonl"))
+    log_ = AuditLog(Settings())
+    await log_.write("execution_finished", actor="x", proposal={})
+    (tmp_path / "a.jsonl").write_text((tmp_path / "a.jsonl").read_text() + "not json\n")
+    recs = await log_.read_recent()
+    assert [r["event"] for r in recs] == ["execution_finished"]

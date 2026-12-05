@@ -167,6 +167,7 @@ class Cycle:
         run_usd = (run_s or 0) * CLOUD_RUN_USD_PER_SECOND
         return {
             "cycle_id": self.id,
+            "started_wall_ist": self.started_wall_ist,
             "model": self.model,
             "outcome": self.outcome,
             "latency_s": {

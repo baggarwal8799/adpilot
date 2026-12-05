@@ -1,7 +1,7 @@
 """System instruction for the voice agent, plus the transcription vocabulary."""
 
 TRANSCRIPTION_VOCABULARY = [
-    "ROAS", "CPA", "CTR", "CPM", "ad set", "ad sets", "ad group", "creative", "Wedding Season Sale", "Wedding Gifting",
+    "ROAS", "CPA", "CTR", "CPM", "ad set", "ad sets", "ad group", "creative", "creatives", "Wedding Season Sale", "Wedding Gifting",
     "Diwali Sale", "Diwali", "Always-on Prospecting", "Advantage+", "lookalike", "retargeting", "Meta", "Google Ads",
     "Veda Naturals", "AdPilot", "lakh", "haan", "nahi", "kar do", "pause", "undo", "budget", "Video 07", "Video 04",
     "Carousel 03", "Static 11", "yes", "go ahead", "no",
