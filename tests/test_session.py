@@ -605,3 +605,71 @@ async def test_settle_cap_never_runs_while_the_buyer_is_still_talking(mk):
         assert await sess._settle_reply() is False
     finally:
         S.asyncio = S_async
+
+
+@pytest.mark.parametrize("first,second", [(" Kar do", " na"), (" kar do", " na kr"), (" haan kar do", " na abhi"),
+                                          (" करो", " ना"), (" कर दो", " ना")])
+async def test_review18_separate_na_after_a_spoken_yes_cancels(mk, first, second):
+    """'Kar do' then a separate 'na': joined they read as the softening tag ('kar do na'), but the new piece is a no."""
+    sess, gate, clock, p = await asked(mk)
+    await quiet(sess, clock, 3.5, 9.0)
+    await speak(sess, clock, 9.0, 9.8)
+    clock.t = 9.4
+    await sess._on_message(heard(first))
+    clock.t = 10.0
+    await sess._on_message(reply_audio())
+    assert p.state == "APPROVED"
+    clock.t = 10.2
+    await sess._on_message(heard(second))
+    await sess._finalize_user()
+    assert p.state != "APPROVED"
+
+
+@pytest.mark.parametrize("first,second", [(" Haan, pause kar do", " koi baat nahi"), (" Yes, pause them", " actually, don't worry")])
+async def test_review21_never_mind_after_a_spoken_yes_takes_it_back(mk, first, second):
+    sess, gate, clock, p = await asked(mk)
+    await quiet(sess, clock, 3.5, 9.0)
+    await speak(sess, clock, 9.0, 9.8)
+    clock.t = 9.4
+    await sess._on_message(heard(first))
+    clock.t = 10.0
+    await sess._on_message(reply_audio())
+    assert p.state == "APPROVED"
+    clock.t = 10.2
+    await sess._on_message(heard(second))
+    await sess._finalize_user()
+    assert p.state != "APPROVED"
+
+
+@pytest.mark.parametrize("first,second", [(" Yes, pause them.", " Actually, all good."), (" Yes, pause them.", " Actually it's fine."),
+                                          (" Haan, pause kar do", " actually theek hai"), (" Haan, pause kar do", " abhi fine hai"),
+                                          (" Yes, pause them", " all ok")])
+async def test_review24_no_need_after_a_spoken_yes_takes_it_back(mk, first, second):
+    sess, gate, clock, p = await asked(mk)
+    await quiet(sess, clock, 3.5, 9.0)
+    await speak(sess, clock, 9.0, 9.8)
+    clock.t = 9.4
+    await sess._on_message(heard(first))
+    clock.t = 10.0
+    await sess._on_message(reply_audio())
+    assert p.state == "APPROVED"
+    clock.t = 10.2
+    await sess._on_message(heard(second))
+    await sess._finalize_user()
+    assert p.state != "APPROVED"
+
+
+@pytest.mark.parametrize("first,second", [(" Yes, pause them.", " all great thanks"), (" Yes, pause them.", " all perfect")])
+async def test_review26_all_great_after_a_spoken_yes_takes_it_back(mk, first, second):
+    sess, gate, clock, p = await asked(mk)
+    await quiet(sess, clock, 3.5, 9.0)
+    await speak(sess, clock, 9.0, 9.8)
+    clock.t = 9.4
+    await sess._on_message(heard(first))
+    clock.t = 10.0
+    await sess._on_message(reply_audio())
+    assert p.state == "APPROVED"
+    clock.t = 10.2
+    await sess._on_message(heard(second))
+    await sess._finalize_user()
+    assert p.state != "APPROVED"

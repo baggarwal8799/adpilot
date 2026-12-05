@@ -40,6 +40,12 @@ Thumbs.db
 adpilot-handoff.tgz
 *.tgz
 
+# Fix patches from the build machine (applied, never committed)
+*.patch
+*.rej
+*.orig
+
+# Kept out of the public repo: the entrant's own setup guides, submission material and build-machine tooling
 SETUP.md
 GITHUB.md
 PLAN.md
@@ -51,4 +57,3 @@ scripts/package.sh
 scripts/cloud_handoff.sh
 scripts/fill_docs_numbers.py
 scripts/make_video.py
-*.patch

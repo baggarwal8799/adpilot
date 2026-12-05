@@ -20,7 +20,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Awaitable, Callable, Literal
 
-from .approval import Approval, classify, normalize
+from .approval import Approval, canonical, classify, normalize, takes_back
 from .audit import AuditLog, now_ist_iso
 from .config import Settings
 from .platforms.base import AdObject, AdPlatform, PlatformError
@@ -49,6 +49,18 @@ def _content_words(normalized: str) -> list[str]:
 
 # One-syllable spoken replies that speech recognition confuses with a murmured "hmm".
 LONE_SPOKEN_YES = frozenset({"haan", "han", "haa", "ha", "hm", "hmm", "hum", "hun", "huh", "mm", "हाँ", "हां", "हा", "हम्म"})
+# "ji?" can be "pardon?" once the "?" is lost: a reply that is ONLY "ji" is held once too ("haan ji" is not).
+LONE_JI = frozenset({"ji", "jee", "जी", "pakka", "पक्का", "sure", "confirm", "accha", "acha", "achha", "achchha", "अच्छा"})  # "pakka (hai)?" = "are you sure?"
+LONE_JI_TAIL = frozenset({"hai", "h", "he", "hy", "hain", "है", "हैं"})
+# Forms of address add nothing: "pakka bhai?" is still "you sure, bro?".
+LONE_ADDRESS = frozenset({"bhai", "yaar", "sir", "boss", "bro", "ma'am", "maam", "भाई", "यार", "सर", "बॉस"})
+
+
+def _is_lone_yes(words: set[str]) -> bool:
+    """A spoken reply made only of words that can also be a murmur or a question once the transcript drops the "?"."""
+    words = words - LONE_ADDRESS
+    core = words - LONE_JI_TAIL
+    return bool(words) and (words <= LONE_SPOKEN_YES or (bool(core) and core <= LONE_JI))
 
 class GateError(Exception):
     """A request the gate refuses. The message is safe to show and to speak."""
@@ -348,6 +360,10 @@ class ActionGate:
             # The rest of the same spoken reply ("Yes," … "please." / "… but not the Women one."): judge the whole.
             whole = f"{p.approval_text} {text}"
         a = _classify_for(p, whole)
+        if whole is not text and a.verdict != "DENY" and (alone := _classify_for(p, text)).verdict == "DENY":
+            a = alone  # "Kar do" … "na": the joined text reads as the softening tag, but the new piece is a "no"
+        elif whole is not text and a.verdict == "AFFIRM" and alone.verdict != "AFFIRM" and takes_back(text):
+            a = Approval("AMBIGUOUS", "a polite 'never mind' after the yes", whole)  # "Haan, pause kar do" … "koi baat nahi"
         if source == "voice" and a.verdict == "AFFIRM" and whole is text:
             # A spoken yes counts only as NEW speech heard on the mic (verified_start) that began once AdPilot had
             # finished playing its question. That excludes the late transcript of the request itself ("...yes do
@@ -373,7 +389,7 @@ class ActionGate:
                     (a.verdict != "AFFIRM" and (self._is_long_echo(t) or self._is_phrase_echo(t, started_at))):
                 await self.audit.write("echo_ignored", session_id=self.session_id, proposal_id=p.id, text=text)
                 return None
-        if source == "voice" and a.verdict == "AFFIRM" and whole is text and set(normalize(text).split()) <= LONE_SPOKEN_YES \
+        if source == "voice" and a.verdict == "AFFIRM" and whole is text and _is_lone_yes(set(canonical(text).split())) \
                 and not (p.lone_yes_heard and p.lone_yes_reasked and started_at is not None
                          and p.lone_yes_reasked_at is not None and started_at >= p.lone_yes_reasked_at):
             # Speech recognition hears a murmured "hmm" as "haan" (measured: 2 of 4 runs). A lone one-syllable

@@ -37,7 +37,7 @@ At start it seeds fresh mock state (`scripts/seed_platforms.py`), writes its own
 to its seeded state. Every process is stopped by its exact PID at the end (also on Ctrl-C).
 
 Override with env: `E2E_META_PORT`, `E2E_GADS_PORT`, `E2E_APP_PORT`, `E2E_APP2_PORT`, `AS_OF`,
-`PLAYWRIGHT_DIR` (default `~/Downloads/test-diff-html/node_modules`), `CHROME_PATH` (default
+`PLAYWRIGHT_DIR` (default `node_modules` in this folder), `CHROME_PATH` (default
 `/usr/bin/google-chrome`), `E2E_PYTHON` (default `.venv/bin/python`). The Gemini key comes from `.env`.
 
 ## Cost

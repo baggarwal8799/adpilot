@@ -413,6 +413,11 @@ function applyConfig(c) {
   $('chip-data').textContent = prettyMode(cfg.data_backend);
   $('chip-data').title = cfg.audit_backend ? `Audit log: ${prettyMode(cfg.audit_backend)}` : '';
   $('chip-asof').textContent = fmtDay(cfg.as_of) || '–';
+  const meta = String(cfg.meta_mode || '').toLowerCase();
+  $('data-note-actions').textContent = meta.includes('sandbox')
+    ? 'Pause and resume go to a Meta sandbox ad account, never to live ads.'
+    : meta.includes('mock') ? 'Pause and resume go to a local copy of the Meta API, never to live ads.'
+      : 'Pause and resume never touch live ads.';
 }
 
 function onStatus(m) {

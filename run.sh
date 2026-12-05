@@ -4,7 +4,10 @@
 #   ./run.sh --no-mocks use the real APIs configured in .env (sandbox / test account)
 set -euo pipefail
 cd "$(dirname "$0")"
+SHELL_AS_OF="${AS_OF:-}"
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
+# Dates roll forward by themselves (adpilot/data/store.py): an old AS_OF line in .env must not freeze "today".
+if [ -n "$SHELL_AS_OF" ]; then export AS_OF="$SHELL_AS_OF"; else unset AS_OF; fi
 PORT="${PORT:-8080}"
 WRAP=()
 if [ -x "$HOME/.local/bin/safe.sh" ]; then WRAP=("$HOME/.local/bin/safe.sh" -m 1500M); fi

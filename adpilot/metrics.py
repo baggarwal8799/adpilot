@@ -38,7 +38,7 @@ PRICES_USD_PER_M: dict[str, dict[str, float]] = {
 }
 # Cloud Run, request-based billing, Tier 1 (asia-south1 is Tier 1), active time: $0.000024 per vCPU-second
 # + $0.0000025 per GiB-second (https://cloud.google.com/run/pricing, checked 4 Dec 2026). The service is
-# deployed with --cpu 1 --memory 1Gi (SETUP.md), so one second of instance time is 1 vCPU-s + 1 GiB-s.
+# deployed with --cpu 1 --memory 1Gi (see Dockerfile / the Cloud Run deploy), so one second of instance time is 1 vCPU-s + 1 GiB-s.
 CLOUD_RUN_USD_PER_SECOND = 0.000024 + 0.0000025
 
 

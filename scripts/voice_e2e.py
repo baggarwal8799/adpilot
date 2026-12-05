@@ -170,6 +170,8 @@ async def reset_platforms() -> None:
     cat = load_catalog_or_scenario(s)
     try:
         for camp in cat["meta"]["campaigns"]:
+            if camp.get("reporting_only"):  # performance data only: not on the platform
+                continue
             for a in camp["adsets"]:
                 if (await plats["meta"].get_ad_set(a["id"])).status != "ACTIVE":
                     await plats["meta"].set_status(a["id"], "ACTIVE")
@@ -179,6 +181,8 @@ async def reset_platforms() -> None:
                         await plats["meta"].set_daily_budget(a["id"], a["daily_budget_minor"])
         if "google_ads" in plats:
             for camp in (cat.get("google_ads") or {}).get("campaigns", []):
+                if camp.get("reporting_only"):
+                    continue
                 for g in camp["ad_groups"]:
                     if (await plats["google_ads"].get_ad_set(g["id"])).status != "ACTIVE":
                         await plats["google_ads"].set_status(g["id"], "ACTIVE")

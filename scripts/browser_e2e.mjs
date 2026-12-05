@@ -24,7 +24,7 @@ const OUT = process.env.E2E_OUT || path.join(ROOT, 'var/e2e/browser');
 const SHOTS = path.join(OUT, 'shots');
 const AUDIO = path.join(OUT, 'audio');
 const PY = process.env.E2E_PYTHON || path.join(ROOT, '.venv/bin/python');
-const PW_DIR = process.env.PLAYWRIGHT_DIR || '/home/bhavya-agarwal/Downloads/test-diff-html/node_modules';
+const PW_DIR = process.env.PLAYWRIGHT_DIR || path.join(ROOT, 'node_modules'); // a folder with playwright installed
 const CHROME = process.env.CHROME_PATH || '/usr/bin/google-chrome';
 const PORT = {
   meta: Number(process.env.E2E_META_PORT || 8797),
@@ -196,7 +196,7 @@ async function startStack() {
   log('seeding mocks');
   runPy(['scripts/seed_platforms.py'], baseEnv(), 'seed');
   log('loading data');
-  runPy(['scripts/load_data.py', '--out-dir', OUT], baseEnv(), 'load_data');
+  runPy(['scripts/load_data.py', '--out-dir', OUT], baseEnv({ KEEP_AS_OF: '1' }), 'load_data');  // never edit .env
   await startServer('main');
   await startServer('pass');
   await loadCatalog();

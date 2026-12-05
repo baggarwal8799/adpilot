@@ -38,26 +38,36 @@ Verdict = Literal["AFFIRM", "DENY", "AMBIGUOUS"]
 Action = Literal["PAUSE", "ACTIVATE", "SET_BUDGET"]
 Direction = Literal["UP", "DOWN"]
 
+# "Do it" in casual Hinglish spelling: kar do / kardo / kr do / krdo / kar de / karde / kar dena / kar lo / karo / kro.
+_KAR = r"ka?r ?(?:do+|de|dena|dijiye|dijie|dijiyega|lo)|ka?ro"
+_KAR_DEV = r"कर (?:दो|दे|देना|दीजिए|दीजिये|दीजियेगा|लो)|करो"
+
 # Phrases containing a negative word that actually signal agreement. Replaced by a neutral AFFIRM token.
 _POSITIVE_IDIOMS = [
-    r"no problem", r"no problems", r"no issues?", r"no worries", r"why not", r"don'?t worry",
-    r"dont worry", r"not a problem", r"no doubt",
-    r"koi baat nahi?n?", r"koi baat nai", r"koi dikkat nahi?n?", r"koi problem nahi?n?", r"kyun nahi?n?",
-    r"kyu nahi?n?", r"kyon nahi?n?", r"chinta mat karo", r"tension mat lo", r"tension nahi?n?",
+    r"no problems?(?! with)", r"no issues?(?! with)", r"why not",
+    r"not a problem", r"no doubt", r"sure thing", r"sounds (?:good|great|fine)",
+    r"koi dikkat nahi?n?", r"koi problem nahi?n?", r"kyun nahi?n?",
+    r"kyu nahi?n?", r"kyon nahi?n?",
     # Hindi tag "na" softens a request ("kar do na" = "please do it"), it is not a "no".
-    r"(?:kar|karo|kardo|kar do|do|de|de do|dijiye|kijiye|pause kar do|haa?n?) naa?",
-    r"कर दो ना", r"करो ना", r"हाँ ना", r"हां ना",
-    r"कोई बात नहीं", r"कोई दिक्कत नहीं", r"कोई प्रॉब्लम नहीं", r"क्यों नहीं", r"चिंता मत करो", r"टेंशन मत लो",
+    rf"(?:{_KAR}|kar|do|de|de do|dijiye|kijiye|haa?n?) naa?(?=(?: (?:yaar|bhai|ji|please|pls|plz|sir|boss|bro))*(?: (?:ka?r ?(?:do+|de|lo)|kardo|krdo|karde|krde))?(?: (?:yaar|bhai|ji|please|pls|plz|sir|boss|bro))*\s*$)",
+    # ... only at the end of the reply (optionally before "kar do" and address words): "haan na pause karo" is
+    # "yes, don't pause", so any other word after the "na" leaves it a "no".
+    rf"(?:कर दो|करो|हाँ|हां) ना(?=(?: (?:यार|भाई|जी|प्लीज़|प्लीज))*(?: कर (?:दो|दे|लो))?(?: (?:यार|भाई|जी|प्लीज़|प्लीज))*\s*$)",
+    r"कोई दिक्कत नहीं", r"कोई प्रॉब्लम नहीं", r"क्यों नहीं",
 ]
 
 # Strong negative / stop signals. Any of these → DENY (after idioms are neutralised).
 _DENY = [
+    r"naaa",  # a drawn-out "naaa", kept apart from the softening tag "na" by _unstretch: a "no"
     r"no", r"nope", r"nah", r"nay", r"don'?t", r"dont", r"do not", r"not now", r"not yet", r"stop", r"cancel",
     r"abort", r"wait", r"hold on", r"hold off", r"hang on", r"never ?mind", r"negative", r"leave it",
     r"keep (?:them|it|those) running", r"keep running", r"don'?t pause", r"skip it", r"forget it",
     r"nahi?n?", r"nai", r"na", r"naa", r"nahi?n? nahi?n?", r"mat", r"mat karo", r"mat kar", r"ruko", r"ruk jao",
     r"ruk", r"rehne do", r"rahne do", r"chhodo", r"chhod do", r"choddo", r"abhi nahi?n?", r"bilkul nahi?n?",
     r"cancel karo", r"band karo mat",
+    # "let it be" / "leave it" / "wait", in any spelling, with or without the "do/de" (a tag "na" can eat it).
+    r"r[ae]h?ne", r"chh?od(?:o|e|en)?", r"ja+ne d[oe]", r"mt", r"thehr\w*", r"thair\w*",
+    r"रहने", r"छोड़(?:ो|ें|िए|िये)?", r"जाने दो", r"जाने दे", r"ठहर(?:ो|िए|िये|ें)?",
     r"नहीं", r"नही", r"ना", r"मत", r"रुको", r"रुक", r"रहने दो", r"छोड़ो", r"छोड़ दो", r"अभी नहीं", r"कैंसल",
     # Any negation at all ("absolutely not", "I won't approve that", "never do it") and any "hold".
     r"not", r"\w+n't", r"never", r"hold", r"no+", r"na+h+i*n?", r"nhi", r"nahin", r"nai",
@@ -67,6 +77,14 @@ _DENY = [
 
 # Hesitation, uncertainty, questions back, partial scope. Any of these (with no DENY) → AMBIGUOUS.
 _AMBIGUOUS = [
+    # "I'll do it myself" / "let them run": the buyer keeps the action, AdPilot must not take it.
+    r"(?:i|we)(?:'ll| will| can| could| ll)? (?:do|stop|handle|set|apply|change|cut|execute|turn\w*|switch\w*|undo|revert|restore|reduce|increase|decrease|lower|raise|enable|update|adjust|pause\w*|activate\w*|restart\w*|resume\w*)",
+    r"let (?:\w+ ){1,3}(?:go|carry on|run|be)",
+    r"(?<!you )(?<!u )can (?:go|carry) on",
+    r"(?:go|carry) on with (?:the |these |those |all )*(?:ads?|adsets?|campaigns?|groups?|sets?|them|these|those)",
+    r"(?:you|u) can go(?: now)?(?: (?:thanks|thank you|thx|ty|sir|ma'?am|maam|bhai|yaar|boss|bro|ji))*$",
+    r"ha(?: ha)+", r"(?:ha){2,}",  # laughter
+    r"ho sakt[aei](?: hai?| h)?", r"हो सकत[ाीे](?: है)?",  # "it could be" / maybe
     r"__idiom_unsure__", r"maybe", r"perhaps", r"not sure", r"i'?m not sure", r"let me think", r"i think so", r"hmm+", r"umm+",
     r"uh+", r"which (?:one|ones)", r"what (?:if|about|will)", r"how much", r"are you sure", r"is it safe",
     r"only (?:the )?(?:first|second|third|last|one|two)", r"just (?:the )?(?:first|second|third|one|two)",
@@ -82,6 +100,10 @@ _AMBIGUOUS = [
     r"only", r"just", r"but", r"lekin", r"par", r"magar", r"instead", r"keep", r"except", r"opposite",
     r"did i", r"who said", r"what if", r"(?<!all )(?:one|two|three|four|five|\d+) of (?:them|these|those)",
     r"लेकिन", r"पर", r"मगर", r"बस",
+    # Sarcasm: "yeah, right" means "no way" as often as "yes". ("yeah, right away" is still a yes.)
+    r"(?:yeah|yea|ya|yah) right(?! (?:away|now))",
+    # Hindi "ya ... ya" is "either ... or", not "yeah": "ya pause karo ya budget kam karo".
+    r"ya(?: (?!ya(?![\w']))[\w']+){1,4} ya",
 ]
 
 # Clear agreement.
@@ -93,8 +115,11 @@ _AFFIRM = [
     r"haa?n?", r"haan?ji", r"han", r"haa", r"ji", r"ji haa?n?", r"jee", r"theek hai", r"thik hai", r"thik he",
     r"theek he", r"sahi hai", r"kar do", r"kardo", r"kar dijiye", r"kar dijie", r"karo", r"chalo", r"bilkul",
     r"zaroor", r"jarur", r"zarur", r"haan kar do", r"pause kar do", r"chala do",
+    _KAR, _KAR_DEV, r"ho ja+y?e", r"हो जाए", r"हो जाये",
     r"हाँ", r"हां", r"हा", r"जी", r"जी हाँ", r"ठीक है", r"कर दो", r"करो", r"कर दीजिए", r"बिल्कुल", r"ज़रूर",
     r"जरूर", r"चलो", r"सही है", r"पॉज़ कर दो", r"पॉज कर दो",
+    r"pakka", r"oki", r"okie", r"okies", r"hnji", r"ha+n?ji", r"th?(?:ee|i)k(?: (?:hai|he|h|hy))?", r"sahi h",
+    r"jaroor", r"हाँजी", r"हांजी", r"पक्का",
 ]
 
 # A yes on its own, not just a verb ending ("kar do", "karo") or a call to action ("chalo"). "band karo" means both
@@ -106,10 +131,12 @@ _STRONG_AFFIRM = [
     r"haa?n?", r"haan?ji", r"han", r"haa", r"ji", r"ji haa?n?", r"jee", r"theek hai", r"thik hai", r"thik he",
     r"theek he", r"sahi hai", r"bilkul", r"zaroor", r"jarur", r"zarur",
     r"हाँ", r"हां", r"हा", r"जी", r"जी हाँ", r"ठीक है", r"बिल्कुल", r"ज़रूर", r"जरूर", r"सही है",
+    r"pakka", r"oki", r"okie", r"okies", r"hnji", r"ha+n?ji", r"th?(?:ee|i)k(?: (?:hai|he|h|hy))?", r"sahi h",
+    r"jaroor", r"हाँजी", r"हांजी", r"पक्का",
 ]
 
 # "Switch off / stop": AMBIGUOUS unless the proposal is a PAUSE and a strong yes is said with it.
-_BAND = [r"band karo", r"band kar do", r"बंद करो", r"बंद कर दो"]
+_BAND = [rf"band (?:{_KAR})", rf"बंद (?:{_KAR_DEV})"]
 
 # Action words, by what they ask for. With an action passed to classify(), a word from another group re-asks.
 _WORD = r"[\w'ऀ-ॿ]+"
@@ -118,7 +145,9 @@ _ACTION_WORDS: dict[str, list[str]] = {
               r"रोक(?:ो|ें|िए|िये)?", r"deactivate[sd]?", r"disable[sd]?", r"पॉज़", r"पॉज"],
     "ACTIVATE": [r"activate[sd]?", r"activating", r"resume[sd]?", r"unpause[sd]?", r"enable[sd]?",
                  r"restart(?:ed)?", r"start", r"chalu", r"chaalu", r"चालू", r"shuru", r"शुरू", r"ऑन",
-                 rf"(?:turn|switch)(?: {_WORD}){{0,3}} on", r"on kar\w*", r"on kijiye"],
+                 rf"(?:turn|switch)(?: {_WORD}){{0,3}} on", r"(?<!carry )(?<!go )on", r"on ka?r\w*", r"on kro", r"on kijiye",
+                 r"chala(?:o|\w* (?:do|de))?", r"chal(?:ne)? (?:do|de)", r"chal jaa?ye", r"chal jae", r"chalne",
+                 r"चला(?:ओ|ना)?", r"चला (?:दो|दे)", r"चल(?:ने)? (?:दो|दे)", r"चल जाए", r"चल जाये", r"चलने"],
     # Reverting the last change. An undo of a pause is an ACTIVATE, so these always fit ACTIVATE; an undo can
     # also be a PAUSE or a budget restore, which the caller flags with undo=True.
     "UNDO": [r"undo", r"revert", r"restore", r"wapas", r"wapis", r"वापस"],
@@ -158,13 +187,18 @@ percent rupee rupees rs inr sau hazaar hazar hajar hajaar karod aadha adha dugna
 """
 # "do" / "दो" IS "two" (a count) when it counts things: "do ko pause karo", "do ad sets", "inme se do".
 _DO_AS_TWO = [
-    r"(?<!kar )(?<!de )(?<!कर )(?<!दे )(?:do|दो) (?:ko|hi|wale|waale|wali|waali|ads?|adsets?|ad sets?|campaigns?|groups?"
+    # "do pause kar do" / "दो पॉज़ कर दो" = "pause TWO": a number before the verb
+    r"(?<!kar )(?<!kr )(?<!de )(?<!please )(?<!pls )(?<!plz )(?<!कर )(?<!दे )(?<!chala )(?<!badha )(?<!ghata )(?<!rok )"
+    r"(?<!hata )(?<!laga )(?<!चला )(?<!बढ़ा )(?<!घटा )(?<!रोक )(?:do|दो)(?= (?:pause\w*|पॉज़|पॉज|band|बंद|off|ऑफ|rok\w*|रोक\S*|ka?r|karo|kro|कर|करो|chalu|चालू|on|ऑन|start\w*|activate\w*|resume\w*|restart\w*|enable\w*|wapas|वापस|turn\w*|switch\w*|disable\w*|deactivate\w*|stop\w*|increase\w*|decrease\w*|reduce\w*|kam|कम|zyada|ज़्यादा|badha\w*|बढ़ा\S*|ghata\w*|घटा\S*|cut|undo|revert)(?![\wऀ-ॿ]))",
+    r"(?<!kar )(?<!de )(?<!कर )(?<!दे )(?:do|दो) (?:ko|hi|wale|waale|wali|waali|ads?|adsets?|ad sets?|sets?|campaigns?|groups?"
     r"|को|ही|वाले|वाली|ऐड|एड)",
     r"(?:inme|unme|inmein|unmein|इनमें|उनमें) se (?:do|दो)", r"(?:inme|unme|inmein|unmein|इनमें|उनमें) से (?:do|दो)",
 ]
 
 # Phrases containing a negative word that mean "I don't know", not "no". Replaced by an AMBIGUOUS token.
-_UNSURE_IDIOMS = [r"pata nahi?n?", r"pata nai", r"malum nahi?n?", r"maloom nahi?n?", r"i don'?t know", r"dont know",
+_UNSURE_IDIOMS = [r"(?:inko|unko|inme|unme|inmein|unmein|isme|usme) koi (?:problem|dikkat|issue) nahi?n?",
+                  r"no (?:problems?|issues?) with",
+                  r"chalo? koi baat nahi?n?", r"chalo? koi baat nai", r"pata nahi?n?", r"pata nai", r"malum nahi?n?", r"maloom nahi?n?", r"i don'?t know", r"dont know",
                   r"not sure", r"पता नहीं", r"मालूम नहीं"]
 
 # Every word of an AFFIRM reply must be a yes word or a harmless action/filler word. Anything else
@@ -174,23 +208,27 @@ yes yeah yea yep yup ya yah sure ok okay okey k alright right correct confirm co
 proceed absolutely definitely affirmative of course fine done good great perfect cool sounds
 haan haa han ha haanji hanji haaji ji jee theek thik sahi hai he bilkul zaroor zarur jarur chalo chala
 accha acha achha achchha
-हाँ हां हा हाँजी जी ठीक है सही बिल्कुल ज़रूर जरूर चलो चला अच्छा ओके यस
+pakka oki okie okies hnji tik teek jaroor
+हाँ हां हा हाँजी हांजी जी ठीक है सही बिल्कुल ज़रूर जरूर चलो चला अच्छा ओके यस पक्का
 """
 _FILLER_WORDS = """
 actually go ahead do it them these those that this the a an all both please pls plz kindly now right away then
 let let's lets it's its that's thats and carry on with for please
-pause paused activate activated resume unpause enable restart restore revert undo reduce increase decrease
+pause activate resume unpause enable restart restore revert undo reduce increase decrease
 cut lower raise change apply execute
 budget budgets ad ads set sets adset adsets group groups campaign campaigns
 i i'm im am you we can thank thanks
 sir ma'am maam bhai yaar boss bro
-aap sakte sakti sakta ho hain आप सकते सकती सकता हो हैं
+h hy chal jaye jaaye jae jaldi shukriya dhanyavaad dhanyawad dhanyavad ty thx
+aap sakte ho hain आप सकते हो हैं
 kar karo kardo krdo kr karna kariye kijiye kijie karein karen dijiye dijie de dena dijiyega
+kro karde krde karlo krlo lo
 wapas chalu kam zyada jyada badha badhao badhaa ghata ghatao
 abhi ab sab sabko saare sare sabhi ko inko unko isko usko inhe inhen unhe unhen ise use
 ye yeh ve wo woh
 कर करो करें करिए कीजिए कीजिये दो दे दें दीजिए दीजिये पॉज़ पॉज वापस चालू कम ज़्यादा ज्यादा बढ़ा बढ़ाओ घटा घटाओ
 अभी अब सब सारे सभी को इन्हें इन्हे उन्हें इसे उसे इनको उनको ये वो प्लीज़ प्लीज भाई सर
+यार बॉस चल लो देना दीजियेगा जाए जाये शुक्रिया धन्यवाद
 """
 
 _WORD_BOUNDARY = r"(?<![\wऀ-ॿ]){}(?![\wऀ-ॿ])"
@@ -203,8 +241,27 @@ def _compile(patterns: list[str]) -> re.Pattern[str]:
 
 
 _IDIOM_RE = _compile(_POSITIVE_IDIOMS)
+# "koi baat nahi" / "don't worry" alone can be a polite "never mind": allowed next to a real yes ("koi baat nahi,
+# kar do"), never a yes by itself.
+_SOFT_IDIOMS = [r"koi baat nahi?n?", r"koi baat nai", r"don'?t worry", r"dont worry", r"chinta mat karo",
+                r"tension mat lo", r"no worries", r"tension nahi?n?", r"कोई बात नहीं", r"चिंता मत करो", r"टेंशन मत लो"]
+# A soft idiom needs a real "do it" next to it: "koi baat nahi, theek hai" is still "never mind, it's okay".
+_DO_RE = _compile([_KAR, _KAR_DEV, r"pause\w*", r"do it", r"go ahead", r"go for it", r"proceed", r"please do",
+                   r"band ka?r\w*", r"पॉज़\w*", r"पॉज\w*", r"बंद कर\w*"])
+_SOFT_RE = _compile(_SOFT_IDIOMS)
+
+# Any sentence break (. ? ! , ; : … । ॥ dashes, newline) followed by a standalone "na" / "ना": a separate "no".
+_BROKEN_TAG_NA_RE = re.compile(r"(?:[^\w\sऀ-ॿ']|[।॥\t\r\n])\s*(?:na+|ना)(?![\wऀ-ॿ])", re.IGNORECASE)
 _UNSURE_RE = _compile(_UNSURE_IDIOMS)
 _DENY_RE = _compile(_DENY)
+# "<action word> hai": a state ("pause hai", "chalu hai", "budget zyada hai"), not "do it". Built from every action word.
+_STATE_ACTION_WORDS = (rf"{'|'.join(w for ws in _ACTION_WORDS.values() for w in ws)}|paused|activated|active|running|"
+                       rf"pause|wapas|shuru|zyada|jyada|done|change|apply|execute|ज़्यादा|ज्यादा|वापस|शुरू|पॉज़|पॉज|चालू|"
+                       rf"बंद|कम|बढ़ा|घटा|ऑन|ऑफ")
+_STATE_HAI_RE = _compile([
+    rf"(?:{_STATE_ACTION_WORDS}) (?:hai|hain|he|h|hy|है|हैं)",
+    # reversed: "haan hai band" ("yes, it IS off"); "theek hai pause kar do" stays a yes
+    rf"(?<!theek )(?<!thik )(?<!sahi )(?<!ok )(?<!ठीक )(?<!सही )(?:hai|hain|है|हैं) (?:{_STATE_ACTION_WORDS})(?! ka?r| kro| कर)"])
 _AMBIG_RE = _compile(_AMBIGUOUS + _BAND)
 _AMBIG_NO_BAND_RE = _compile(_AMBIGUOUS)
 _AFFIRM_RE = _compile(_AFFIRM)
@@ -226,8 +283,80 @@ def normalize(text: str) -> str:
 _COUNTS = {normalize(w): n for w, n in _COUNT_WORDS.items()}
 _AMOUNTS = frozenset(normalize(_AMOUNT_WORDS).split())
 _NUMBERS = frozenset(_COUNTS) | _AMOUNTS
-_ALLOWED = frozenset(normalize(_YES_WORDS + " " + _FILLER_WORDS).split()) - _NUMBERS | {"__idiom_yes__"}
+_ALLOWED = frozenset(normalize(_YES_WORDS + " " + _FILLER_WORDS).split()) - _NUMBERS | {"__idiom_yes__", "__idiom_soft__"}
+# Words that describe how things are ("abhi theek hai", "I'm good", "all fine for now", "ok thanks") rather than
+# asking for the change. A reply containing any of them is a yes only next to a real "do it".
+_TAKE_BACK_RE = None  # set below, after _POLITE_NO_NEED_RE and _SOFT_RE
+
+
+def takes_back(text: str) -> bool:
+    """Words that, said after a yes, take it back: a never-mind ("koi baat nahi"), a polite "no need" ("all good",
+    "I'm done"), "actually", or "it is fine as it is" ("abhi fine hai", "theek hai abhi", "we good")."""
+    return _takes_back_canonical(canonical(text or ""))
+
+
+def _takes_back_canonical(t: str) -> bool:
+    return bool(_SOFT_RE.search(t) or _POLITE_NO_NEED_RE.search(t) or _TAKE_BACK_RE.search(t))
+
+
+_POLITE_NO_NEED_RE = _compile([r"all (?:ok|okay|okey|fine|cool|done|set|good|great|perfect)",
+                                r"(?:i'?m|im|i am) (?:good|fine|ok|okay|set)(?! with)",
+                                r"we(?:'re| are)? (?:good|fine|ok|okay|set|done)", r"(?:i'?m|im|i am) done"])
+_TAKE_BACK_RE = _compile([r"actually", r"__idiom_soft__",
+    r"(?:abhi|ab|sab|sabhi|saare|sare|all|it'?s|its|that'?s|thats|wo|woh|ye|yeh|ve|we|now)"
+    r"(?: \w+)? (?:fine|good|ok|okay|theek|thik|sahi|alright|cool|done|set|accha|acha|achha|achchha)",
+    r"(?:fine|good|ok|okay|theek|thik|sahi|alright|cool|done|set|accha|acha|achha|achchha)(?: (?:hai|h|he))? (?:abhi|ab|sab|now|for now)",
+    r"(?:अभी|अब|सब) (?:\S+ )?(?:ठीक|सही|अच्छा)", r"(?:ठीक|सही|अच्छा)(?: है)? (?:अभी|अब|सब)"])
+_STATE_WORDS = frozenset(normalize("""
+abhi ab now sab sabhi saare sare sabko ye yeh wo woh ve fine good set cool hain for let carry i i'm im myself
+it's its that's thats actually ad ads adset adsets set sets group groups campaign campaigns budget budgets
+अभी अब सब सभी सारे ये वो हैं बजट ऐड कैंपेन
+""").split())
+# Imperatives only: a past form or a state ("it's paused", "chalu hai", "budget badha hai") describes how things
+# are, it does not ask for the change.
+_VERBS = (r"cut|change|reduce|increase|decrease|lower|raise|update|adjust|apply|execute|activate|resume|unpause|"
+          r"enable|restart|restore|revert|undo|disable|deactivate|pause")
+_DO_SIGNAL_RE = _compile([_KAR, _KAR_DEV, rf"(?<!the )(?<!a )(?<!it's )(?<!its )(?<!that's )(?<!thats )(?<!all )(?:{_VERBS})(?:s|ing)?(?! (?:hai|hain|he|h|hy)(?:\s|$))",
+                          r"do it", r"go ahead", r"go for it", r"(?<!can )go on", r"proceed", r"please do",
+                          r"band ka?r\w*", r"पॉज़ कर\S*", r"पॉज कर\S*", r"बंद कर\S*", r"approve\w*", r"confirm\w*",
+                          r"agree\w*", r"accept\w*", r"(?<!done )with (?:it|that|this)", r"(?<!can )carry on",
+                          r"(?:i'?m|im|i am) sure(?! (?:it'?s|its|that'?s|thats|it|that|this|they|all))",
+                          r"set (?:the|it|them|that|this|a|new)(?!')", r"(?:you|u) can(?! go(?: now)?(?:\s|$))",
+                          r"for sure", r"(?:that'?s|it'?s|thats|its) (?:right|correct)",
+                          r"badha (?:do|de|dijiye)", r"badhao", r"badl(?:o|do|dijiye)", r"badal do", r"ghata(?:o| do| de)",
+                          r"chalu ka?r\w*", r"ka?r sakt\w*", r"कर सकत\S*", r"बढ़ा (?:दो|दे)", r"बढ़ाओ", r"बढा (?:दो|दे)",
+                          r"घटा (?:दो|दे)", r"घटाओ", r"बदल (?:दो|दे)", r"बदलो", r"चालू कर\S*"])
 _EXTRA_ALLOWED = {k: frozenset(normalize(v).split()) for k, v in _ACTION_EXTRA_WORDS.items()}
+
+# A stretched word ("haaaan", "yesss", "okk", "nooo", "jii") is folded back to the yes, no or polite word it
+# stretches. Only these single words are targets, never a filler or action word ("add" must not become "ad",
+# "off" must not become "of").
+_STRETCH_TARGETS = frozenset(normalize("""
+yes yeah yep yup ya ok okey okie oki k alright correct confirm approve proceed absolutely
+definitely cool fine done good great perfect haan haa han ha haanji hanji hnji ji jee theek thik sahi bilkul
+zaroor zarur jarur jaroor pakka chalo accha acha achha please pls plz thanks thank kar karo kardo krdo kr do de
+no nope nah nahi nai nahin mat ruko ruk stop wait cancel
+हाँ हां हा जी नहीं ना मत रुको
+""").split())
+_ALLOWED_OR_TARGET = _ALLOWED | _STRETCH_TARGETS
+
+
+def _unstretch(w: str) -> str:
+    if re.fullmatch(r"na{3,}", w):  # "naaa": never the softening tag "na" (haan na, kar do na)
+        return "naaa"
+    if w in _ALLOWED_OR_TARGET or w in _NUMBERS or any(c.isdigit() for c in w):
+        return w
+    two = re.sub(r"(.)\1{2,}", r"\1\1", w)  # "yaaar" -> "yaar", "theeek" -> "theek"
+    if two in _ALLOWED_OR_TARGET:
+        return two
+    one = re.sub(r"(.)\1+", r"\1", w)  # "yesss" -> "yes", "okk" -> "ok", "haaaan" -> "han", "nooo" -> "no"
+    return one if one in _STRETCH_TARGETS else w
+
+
+def canonical(text: str) -> str:
+    """normalize(), then stretched words folded back ("Haaaan!!" -> "han", "YESSS" -> "yes"). classify() judges this
+    form, and the gate's lone-"haan" rule must look at the same words, so a stretched lone "haaaan" is still held."""
+    return " ".join(_unstretch(w) for w in normalize(text).split())
 
 
 @dataclass(frozen=True)
@@ -239,7 +368,8 @@ class Approval:
 
 def _shown(m: re.Match) -> str:
     """The matched words as the user said them (internal idiom markers are not shown)."""
-    return {"__idiom_yes__": "an agreeing phrase", "__idiom_unsure__": "an unsure phrase"}.get(m.group(0), m.group(0))
+    return {"__idiom_yes__": "an agreeing phrase", "__idiom_unsure__": "an unsure phrase",
+            "__idiom_soft__": "a polite 'never mind'"}.get(m.group(0), m.group(0))
 
 
 def _action_mismatch(t: str, action: str, undo: bool, direction: str | None) -> str | None:
@@ -296,14 +426,21 @@ def classify(text: str, action: Action | None = None, *, undo: bool = False,
         raise ValueError(f"unknown direction {direction!r}; expected 'UP' or 'DOWN'")
     if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 1):
         raise ValueError(f"count must be a positive int or None, not {count!r}")
-    raw = text or ""
-    t = normalize(raw)
+    raw = (text or "").replace("？", "?").replace("؟", "?")  # full-width / Arabic-Urdu question marks
+    t = canonical(raw)
     if not t or not re.search(r"[a-zऀ-ॿ]", t):
         return Approval("AMBIGUOUS", "empty or unintelligible reply", raw)
     t = _UNSURE_RE.sub(" __idiom_unsure__ ", t)
+    t = _SOFT_RE.sub(" __idiom_soft__ ", t)
+    if "__idiom_soft__" in t and (not t.strip().startswith("__idiom_soft__") or not _DO_RE.search(t)):
+        # After the yes it takes the yes back ("kar do. actually koi baat nahi"); without a "do it" it is "never mind".
+        return Approval("AMBIGUOUS", "a polite 'never mind' next to the yes: please confirm with yes or no", raw)
     t = _IDIOM_RE.sub(" __idiom_yes__ ", t)
     if m := _DENY_RE.search(t):
         return Approval("DENY", f"negative or stop word: '{_shown(m)}'", raw)
+    # "Kar do? Na." / "haan, na": a "na" after a sentence break is a separate "no", not the softening tag.
+    if _BROKEN_TAG_NA_RE.search(raw):
+        return Approval("AMBIGUOUS", "a yes followed by a separate 'na': please confirm with yes or no", raw)
     if action is not None and (why := _action_mismatch(t, action, undo, direction)):
         return Approval("AMBIGUOUS", why, raw)
     if bad := _number_not_count(t, count):
@@ -312,7 +449,20 @@ def classify(text: str, action: Action | None = None, *, undo: bool = False,
     ambig_re = _AMBIG_NO_BAND_RE if action == "PAUSE" and _STRONG_AFFIRM_RE.search(t) else _AMBIG_RE
     if m := ambig_re.search(t):
         return Approval("AMBIGUOUS", f"hesitation, question or partial approval: '{_shown(m)}'", raw)
-    if "?" in raw and not re.search(r"[.!]\s*$", raw.strip()):
+    if m := _STATE_HAI_RE.search(t):
+        return Approval("AMBIGUOUS", f"says how things are ('{_shown(m)}'), not 'do it': please confirm", raw)
+    do = _DO_SIGNAL_RE.search(t)
+    if (m := _POLITE_NO_NEED_RE.search(t)) and (not do or m.start() > do.start()):
+        return Approval("AMBIGUOUS", f"sounds like a polite 'no need' ('{_shown(m)}'): please confirm", raw)
+    if do and _takes_back_canonical(t[do.end():]):
+        return Approval("AMBIGUOUS", "something after the yes takes it back: please confirm", raw)
+    if re.search(r"\bactually\b", t) and not t.strip().startswith("actually"):
+        return Approval("AMBIGUOUS", "'actually' in the middle of the reply: please confirm", raw)
+    if (state := set(t.split()) & _STATE_WORDS) and not _DO_SIGNAL_RE.search(t):
+        return Approval("AMBIGUOUS", f"says how things are ('{sorted(state)[0]}'), not 'do it': please confirm", raw)
+    # A question mark anywhere, unless a later sentence ends the reply ("Is it safe? Yes, do it."). "ok?!" and
+    # "haan?!" are questions: the "!" only adds surprise.
+    if "?" in raw and (not re.search(r"[.!]\s*$", raw.strip()) or re.search(r"\?[\s.!]*$", raw)):
         return Approval("AMBIGUOUS", "reply is a question", raw)
     allowed = _ALLOWED
     if action is not None:

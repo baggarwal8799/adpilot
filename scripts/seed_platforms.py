@@ -9,6 +9,10 @@ It is idempotent: an object whose name already exists is reused (and its status 
 scenario's) instead of being created again, so running it twice changes nothing and re-running after a demo
 restores the starting state. The catalog (Settings.catalog_path, default var/catalog.json) holds every scenario
 field plus the real ids.
+
+Only scenario["meta"] and scenario["google_ads"] are seeded. The scenario's "reporting_only" campaigns are background
+performance data: they are never created on either platform and never written to this catalog (load_data.py and the
+tools append them with placeholder ids, see adpilot.data.catalog.with_reporting_only).
 """
 from __future__ import annotations
 

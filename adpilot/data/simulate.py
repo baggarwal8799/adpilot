@@ -1,4 +1,4 @@
-"""Deterministic daily performance data for the demo brand, built around one fixed story (PLAN.md section 3).
+"""Deterministic daily performance data for the demo brand, built around one fixed story.
 
 Every ad set / ad group has a base ROAS and CTR (PROFILES). Each day's numbers are that base times a weekly
 pattern and a small bounded noise term, so the healthy objects stay within a few percent of their own average.
@@ -8,7 +8,13 @@ The story is layered on top, relative to `as_of` (offset d = as_of - date, in da
   (ROAS ~1.6) and collapsed on d = 1 (ROAS ~0.70), while still spending their full budget;
 * weak_stable objects sit ~25% below their campaign every single day, with no change yesterday (a distractor);
 * campaigns whose name mentions Wedding (or Diwali) deliver more each day as the sale nears (seasonal ramp, 80% -> 100% of
-  budget over the window); the other campaigns deliver a flat ~92% of budget.
+  budget over the last RAMP_DAYS = 30 days, flat 80% before that); the other campaigns deliver a flat ~92% of budget.
+
+The default history is DEFAULT_DAYS = 151 days (5,000 rows). The ramp is anchored to the last 30 days (not to the window length) and
+every random stream is private to one object and one date, so the last 30 days of every object are identical whatever
+`days` is: a longer history only adds older rows. Reporting-only campaigns (catalog.with_reporting_only) may start later
+(`start_offset`) and carry harmless one-off dips (`events`, at offsets of 19 days or more: never yesterday or its
+7-day baseline).
 
 Funnel numbers are built backwards from revenue so they stay mutually consistent: purchases = revenue / AOV,
 clicks = purchases / CVR, impressions = clicks / CTR. The random stream for each (object, date) is seeded from
@@ -17,8 +23,10 @@ clicks = purchases / CVR, impressions = clicks / CTR. The random stream for each
 from __future__ import annotations
 
 import random
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import Any
 
 from adpilot.data.catalog import Catalog, Role
 from adpilot.data.schema import PerfRow
@@ -27,6 +35,8 @@ from adpilot.data.schema import PerfRow
 MAX_BUDGET_MULTIPLE = 1.25  # spend never exceeds this multiple of the daily budget
 FESTIVE_KEYWORDS = ("wedding", "year-end", "diwali")  # "diwali": catalogs seeded before the rename keep the same numbers
 FESTIVE_UTIL_START, FESTIVE_UTIL_END = 0.80, 1.00
+RAMP_DAYS = 30  # the festive ramp covers the last 30 days; with a shorter window, the whole window (as before)
+DEFAULT_DAYS = 151  # days of history generate_rows (and scripts/load_data.py) produce by default
 ALWAYS_ON_UTIL = 0.92
 META_SPEND_NOISE = 0.02  # +-2% day-to-day delivery noise on Meta
 GOOGLE_SPEND_NOISE = 0.03  # +-3% on a Google campaign's spend
@@ -79,6 +89,37 @@ PROFILES: dict[str, Profile] = {
     # Google Ads, Search - Wedding Gifting. g_gift_ayur is weak_stable: 2.2 is ~75% of the blended ~2.92.
     "g_gift_hamper": Profile(3.40, 0.020, share=0.60),
     "g_gift_ayur": Profile(2.20, 0.018, share=0.40),
+    # Reporting-only background campaigns (scenario.json "reporting_only"): stable, so none competes with the story.
+    # Meta, Hair Care Evergreen. hc_open is weak_stable: 1.9 is ~70% of the campaign's blended ~2.65.
+    "hc_female": Profile(2.90, 0.012),
+    "hc_male": Profile(2.60, 0.011),
+    "hc_hairfall": Profile(2.80, 0.012),
+    "hc_open": Profile(1.90, 0.010),
+    # Meta, Catalog Remarketing (dynamic product ads to warm audiences: high ROAS, high CTR).
+    "cr_cart": Profile(5.20, 0.019),
+    "cr_viewers": Profile(4.10, 0.016),
+    "cr_past": Profile(3.60, 0.015),
+    # Meta, Kumkumadi Serum Launch (a newer product, still finding its audience).
+    "ks_skincare": Profile(2.50, 0.013),
+    "ks_female": Profile(2.30, 0.012),
+    "ks_collection": Profile(2.10, 0.011),
+    # Meta, South India Expansion.
+    "si_tn": Profile(2.40, 0.011),
+    "si_ka": Profile(2.60, 0.012),
+    "si_kl": Profile(2.20, 0.011),
+    # Google Ads, Shopping - Bestsellers.
+    "g_shop_all": Profile(4.00, 0.011, share=0.60),
+    "g_shop_hero": Profile(4.60, 0.013, share=0.40),
+    # Google Ads, Search - Generic Skincare.
+    "g_gen_serum": Profile(2.60, 0.020, share=0.40),
+    "g_gen_shampoo": Profile(2.40, 0.018, share=0.35),
+    "g_gen_oil": Profile(2.20, 0.017, share=0.25),
+    # Google Ads, Search - Competitors (conquesting: low ROAS by nature).
+    "g_comp_terms": Profile(1.90, 0.016, share=0.60),
+    "g_comp_compare": Profile(1.70, 0.014, share=0.40),
+    # Google Ads, Performance Max - Core Range.
+    "g_pmax_face": Profile(3.30, 0.012, share=0.50),
+    "g_pmax_hair": Profile(3.00, 0.011, share=0.50),
 }
 
 # Used for objects a seeded catalog may add that the scenario does not know.
@@ -103,11 +144,32 @@ def _jitter(rng: random.Random, spread: float) -> float:
 
 
 def _utilisation(campaign_name: str, offset: int, days: int) -> float:
-    """Share of the daily budget delivered: a linear seasonal ramp for festive-season campaigns, flat otherwise."""
+    """Share of the daily budget delivered: a linear seasonal ramp for festive-season campaigns, flat otherwise.
+
+    The ramp spans the last min(days, RAMP_DAYS) days and is flat at its start value before them, so a window of up
+    to 30 days ramps exactly as it always did and a longer one only adds pre-season days in front.
+    """
     if not any(k in campaign_name.lower() for k in FESTIVE_KEYWORDS):
         return ALWAYS_ON_UTIL
-    progress = 1.0 if days == 1 else (days - offset) / (days - 1)
+    span = min(days, RAMP_DAYS)
+    progress = 1.0 if span == 1 else max(0.0, (span - offset) / (span - 1))
     return FESTIVE_UTIL_START + (FESTIVE_UTIL_END - FESTIVE_UTIL_START) * progress
+
+
+def _live(campaign: Mapping[str, Any], offset: int) -> bool:
+    """Whether the campaign had started `offset` days before as_of (reporting-only campaigns may start later)."""
+    start = campaign.get("start_offset")
+    return start is None or offset <= int(start)
+
+
+def _event_factors(campaign: Mapping[str, Any], offset: int) -> tuple[float, float]:
+    """(spend factor, ROAS factor) of the campaign's one-off events on this day; (1, 1) on a normal day."""
+    spend_f = roas_f = 1.0
+    for e in campaign.get("events") or ():
+        if int(e["to_offset"]) <= offset <= int(e["from_offset"]):
+            spend_f *= float(e.get("spend_factor", 1.0))
+            roas_f *= float(e.get("roas_factor", 1.0))
+    return spend_f, roas_f
 
 
 def _culprit_state(profile: Profile, offset: int) -> tuple[float, float, bool]:
@@ -142,12 +204,15 @@ def _meta_rows(catalog: Catalog, day: date, offset: int, days: int, seed: int) -
     rows: list[PerfRow] = []
     account_id = str(catalog["meta"]["ad_account_id"])
     for campaign in catalog["meta"]["campaigns"]:
+        if not _live(campaign, offset):
+            continue
         util = _utilisation(campaign["name"], offset, days)
+        spend_f, roas_f = _event_factors(campaign, offset)
         for adset in campaign["adsets"]:
             adset_id = str(adset["id"])
             rng = _rng(seed, "meta", adset_id, day)
             budget = adset["daily_budget_minor"] / 100
-            spend = round(min(budget * util * _jitter(rng, META_SPEND_NOISE), budget * MAX_BUDGET_MULTIPLE), 2)
+            spend = round(min(budget * util * _jitter(rng, META_SPEND_NOISE), budget * MAX_BUDGET_MULTIPLE) * spend_f, 2)
             profile = _profile(adset["key"], adset["role"])
             creative = adset["creative"]
             base_roas, ctr = profile.roas, profile.ctr
@@ -155,7 +220,7 @@ def _meta_rows(catalog: Catalog, day: date, offset: int, days: int, seed: int) -
                 base_roas, ctr, switched = _culprit_state(profile, offset)
                 if not switched:
                     creative = adset.get("prev_creative", creative)
-            impressions, clicks, purchases, revenue = _funnel(rng, spend, _daily_roas(rng, base_roas, day), ctr)
+            impressions, clicks, purchases, revenue = _funnel(rng, spend, _daily_roas(rng, base_roas, day) * roas_f, ctr)
             rows.append({
                 "date": day.isoformat(), "platform": "meta", "account_id": account_id,
                 "campaign_id": str(campaign["id"]), "campaign_name": campaign["name"],
@@ -170,6 +235,9 @@ def _google_rows(catalog: Catalog, day: date, offset: int, days: int, seed: int)
     rows: list[PerfRow] = []
     account_id = str(catalog["google_ads"]["customer_id"])
     for campaign in catalog["google_ads"]["campaigns"]:
+        if not _live(campaign, offset):
+            continue
+        spend_f, roas_f = _event_factors(campaign, offset)
         campaign_id = str(campaign["id"])
         budget = campaign["daily_budget_minor"] / 100
         crng = _rng(seed, "google_ads", campaign_id, day)
@@ -177,7 +245,7 @@ def _google_rows(catalog: Catalog, day: date, offset: int, days: int, seed: int)
         campaign_spend = min(
             budget * util * WEEKDAY_SEARCH[day.weekday()] * _jitter(crng, GOOGLE_SPEND_NOISE),
             budget * MAX_BUDGET_MULTIPLE,
-        )
+        ) * spend_f
         groups = campaign["ad_groups"]
         rngs = [_rng(seed, "google_ads", str(g["id"]), day) for g in groups]
         profiles = [_profile(g["key"], g["role"]) for g in groups]
@@ -187,7 +255,7 @@ def _google_rows(catalog: Catalog, day: date, offset: int, days: int, seed: int)
             # Floor to the paisa so the ad groups never add up to more than the capped campaign spend.
             spend = int(campaign_spend * weight / total_weight * 100) / 100
             impressions, clicks, purchases, revenue = _funnel(
-                rng, spend, _daily_roas(rng, profile.roas, day), profile.ctr
+                rng, spend, _daily_roas(rng, profile.roas, day) * roas_f, profile.ctr
             )
             rows.append({
                 "date": day.isoformat(), "platform": "google_ads", "account_id": account_id,
@@ -199,12 +267,13 @@ def _google_rows(catalog: Catalog, day: date, offset: int, days: int, seed: int)
     return rows
 
 
-def generate_rows(catalog: Catalog, as_of: date, days: int = 30, seed: int = 7) -> list[PerfRow]:
+def generate_rows(catalog: Catalog, as_of: date, days: int = DEFAULT_DAYS, seed: int = 7) -> list[PerfRow]:
     """Daily rows for every ad set / ad group, for the `days` complete IST days before `as_of`.
 
     Dates run from as_of - days to as_of - 1 (yesterday). `as_of` itself is still in progress, so it has no
     row. Rows are ordered by date, then platform (Meta first), then catalog order. The result depends only on
-    the catalog's ids/budgets/roles, `as_of`, `days` and `seed`.
+    the catalog's ids/budgets/roles (and a reporting-only campaign's start_offset / events), `as_of`, `days` and
+    `seed`; the rows of the last min(days, 30) days do not depend on `days`.
     """
     if days < 1:
         raise ValueError("days must be at least 1")

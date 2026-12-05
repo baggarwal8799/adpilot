@@ -1,6 +1,6 @@
 """HTTP plumbing shared by the Meta and Google Ads clients: the retry policy, network-error mapping and log redaction.
 
-Retry policy (PLAN.md section 4): a transient failure is retried at most twice, after 0.5 s and 1.5 s.
+Retry policy: a transient failure is retried at most twice, after 0.5 s and 1.5 s.
 What may be retried depends on the kind of call:
 
 - READ: any transient error.

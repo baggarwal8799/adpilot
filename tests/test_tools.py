@@ -1,5 +1,5 @@
 """AgentTools over real generated data (SQLite) and fake platforms built from the same catalog."""
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -259,3 +259,21 @@ async def test_list_campaigns_shows_older_names(env):
     r = await t.dispatch("list_campaigns", {})
     ws = next(c for c in r["campaigns"] if c["name"] == "Wedding Season Sale")
     assert "Diwali Sale" in ws.get("also_called", [])
+
+
+@pytest.mark.parametrize("days_later", [1, 8, 40])
+async def test_rolling_dates_demo_still_works_days_after_the_load(env, monkeypatch, days_later):
+    """The data is loaded once (on AS_OF). Days later, with no AS_OF pinned, 'yesterday' is the real yesterday and
+    still shows the drop: same culprits, same numbers, real calendar dates."""
+    t, meta, hooks = env
+    before = await t.dispatch("diagnose_roas_change", {"campaign": "wedding season sale", "day": "yesterday"})
+    later = AS_OF + timedelta(days=days_later)
+    monkeypatch.setenv("AS_OF", later.isoformat())  # stands in for "the real today" on a later day
+    s = Settings()
+    t2 = AgentTools(s, PerformanceStore(s), t.platforms, t.gate, t.catalog, hooks={"session": Hooks()})
+    after = await t2.dispatch("diagnose_roas_change", {"campaign": "wedding season sale", "day": "yesterday"})
+    assert after["ok"], after
+    assert {a["name"] for a in after["recommended_actions"]} == CULPRITS
+    assert after["cause_impact"] == before["cause_impact"]
+    perf = await t2.dispatch("get_performance", {"campaign": "wedding season sale", "period": "yesterday"})
+    assert perf["ok"] and perf["end"] == str(later - timedelta(days=1))

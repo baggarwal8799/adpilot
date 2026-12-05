@@ -4,7 +4,10 @@
     uv run python scripts/load_data.py --bigquery   # also load straight into BigQuery (WRITE_TRUNCATE)
 
 Objects come from the catalog the seed script wrote (Settings.catalog_path); without one, from scenario.json
-with fake ids (a warning says so). Dates end the day before AS_OF (Settings.as_of_date(), IST).
+with fake ids (a warning says so). The scenario's reporting-only background campaigns are added to either (they are
+never created on the platforms; --core-only leaves them out). Dates end the day before AS_OF (Settings.as_of_date(),
+IST); the default history is 151 days (5,000 rows). Load once: the app rolls the dates forward by itself
+(adpilot/data/store.py), so the last loaded day always shows as yesterday and the data never goes stale. `--days 30 --core-only` rebuilds the original 390-row dataset exactly.
 
 Manual BigQuery load with the files this writes:
     bq load --source_format=NEWLINE_DELIMITED_JSON --replace \
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -28,24 +32,32 @@ if __package__ in (None, ""):  # run as a file: make the project importable
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from adpilot.config import ROOT, Settings, load_settings  # noqa: E402
-from adpilot.data.catalog import Catalog, catalog_from_scenario, load_catalog  # noqa: E402
+
+_CONFIG_ROOT = ROOT  # the real project folder (tests may point ROOT elsewhere)
+from adpilot.data.catalog import Catalog, catalog_from_scenario, load_catalog, with_reporting_only  # noqa: E402
 from adpilot.data.schema import (  # noqa: E402
     BQ_CLUSTERING_FIELDS, BQ_PARTITION_FIELD, TABLE_NAME, PerfRow, bigquery_schema_json,
 )
-from adpilot.data.simulate import generate_rows  # noqa: E402
+from adpilot.data.simulate import DEFAULT_DAYS, generate_rows  # noqa: E402
 from adpilot.data.store import bigquery_table_id, load_sqlite  # noqa: E402
 
 log = logging.getLogger("load_data")
 
 
-def resolve_catalog(settings: Settings) -> Catalog:
-    """The seeded catalog if it exists, else one built from scenario.json (with a warning)."""
+def resolve_catalog(settings: Settings, *, reporting_only: bool = True) -> Catalog:
+    """The seeded catalog if it exists, else one built from scenario.json (with a warning).
+
+    With `reporting_only` (the default) the scenario's reporting-only campaigns are appended, exactly as the app's
+    tools append them (adpilot.tools.load_catalog_or_scenario), so the data and the tools know the same campaigns.
+    """
     path = Path(settings.catalog_path)
     if path.is_file():
-        return load_catalog(path)
-    log.warning("no catalog at %s (run scripts/seed_platforms.py); using scenario.json with fake ids, "
-                "which will not match objects on the ad platforms", path)
-    return catalog_from_scenario()
+        catalog = load_catalog(path)
+    else:
+        log.warning("no catalog at %s (run scripts/seed_platforms.py); using scenario.json with fake ids, "
+                    "which will not match objects on the ad platforms", path)
+        catalog = catalog_from_scenario()
+    return with_reporting_only(catalog) if reporting_only else catalog
 
 
 def write_files(rows: list[PerfRow], out_dir: Path) -> tuple[Path, Path]:
@@ -92,45 +104,69 @@ def load_bigquery(rows: list[PerfRow], settings: Settings, client: "bigquery.Cli
 
 
 def main(argv: list[str] | None = None) -> int:
+    # AS_OF set on purpose by a test or e2e run is kept, and .env is not touched. An AS_OF that is only the old
+    # pinned .env line (exported by `set -a; . ./.env`) is dropped, so the data and the app use today.
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    # KEEP_AS_OF=1 (the browser e2e run) and the test suite never edit the real .env.
+    protected = bool(os.environ.get("KEEP_AS_OF")) or (
+        bool(os.environ.get("PYTEST_CURRENT_TEST")) and (ROOT / ".env").resolve() == (_CONFIG_ROOT / ".env").resolve())
+    shell = os.environ.get("AS_OF", "").strip()
+    as_of_from_shell = bool(shell) and shell != _dotenv_as_of()
+    if not as_of_from_shell and not protected:
+        os.environ.pop("AS_OF", None)
+        unpin_as_of()  # before the settings read .env, or they would load the stale line again
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--bigquery", action="store_true", help="also load into BigQuery (replaces the table)")
-    parser.add_argument("--days", type=int, default=30, help="number of complete days to generate (default 30)")
+    parser.add_argument("--days", type=int, default=DEFAULT_DAYS,
+                        help=f"number of complete days to generate (default {DEFAULT_DAYS})")
+    parser.add_argument("--core-only", action="store_true",
+                        help="leave out the reporting-only background campaigns (only the seeded ones)")
     parser.add_argument("--seed", type=int, default=7, help="random seed (default 7)")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "var", help="where the JSONL and schema go")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     settings = load_settings()
     as_of: date = settings.as_of_date()
-    rows = generate_rows(resolve_catalog(settings), as_of, days=args.days, seed=args.seed)
+    catalog = resolve_catalog(settings, reporting_only=not args.core_only)
+    rows = generate_rows(catalog, as_of, days=args.days, seed=args.seed)
     count = load_sqlite(rows, settings.sqlite_path)
     jsonl, schema = write_files(rows, args.out_dir)
-    log.info("as_of %s: %d rows, %s to %s", as_of, len(rows), rows[0]["date"], rows[-1]["date"])
+    n_campaigns = len(catalog["meta"]["campaigns"]) + len(catalog["google_ads"]["campaigns"])
+    n_extra = sum(1 for p in ("meta", "google_ads") for c in catalog[p]["campaigns"] if c.get("reporting_only"))
+    log.info("as_of %s: %d rows, %s to %s; %d campaigns (%d reporting-only)", as_of, len(rows), rows[0]["date"],
+             rows[-1]["date"], n_campaigns, n_extra)
     log.info("sqlite: %d rows -> %s", count, settings.sqlite_path)
     log.info("bq files: %s, %s", jsonl, schema)
     if args.bigquery:
         log.info("bigquery: loaded %d rows into %s", len(rows), load_bigquery(rows, settings))
-    if not settings.as_of:
-        pin_as_of(as_of)
     return 0
 
 
-def pin_as_of(as_of: date) -> None:
-    """Write AS_OF into .env so 'yesterday' keeps meaning the last loaded day on every later day (judging runs for a
-    week after the load). The deploy commands read it from .env."""
-    env = ROOT / ".env"
+def _dotenv_as_of(env: Path | None = None) -> str | None:
+    """The AS_OF value in .env (quotes and a trailing comment stripped), or None when there is no such line."""
+    env = env or ROOT / ".env"
     if not env.is_file():
-        return
+        return None
+    for line in env.read_text(encoding="utf-8").splitlines():
+        line = line.strip().removeprefix("export ").strip()
+        if line.startswith("AS_OF="):
+            return line[len("AS_OF="):].split(" #")[0].split("\t#")[0].strip().strip("'\"")
+    return None
+
+
+def unpin_as_of(env: Path | None = None) -> bool:
+    """Delete an AS_OF line an older version of this script wrote into .env. The dates now roll forward by
+    themselves (data/store.py), and a pinned AS_OF would freeze "today" for the local app and the agent deploy."""
+    env = env or ROOT / ".env"
+    if not env.is_file():
+        return False
     lines = env.read_text(encoding="utf-8").splitlines()
-    new = f"AS_OF={as_of.isoformat()}"
-    for i, line in enumerate(lines):
-        if line.strip().removeprefix("export ").strip().startswith("AS_OF="):
-            lines[i] = new
-            break
-    else:
-        lines.append(new)
-    env.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    log.info("pinned %s in .env: 'yesterday' now always means %s", new, as_of - timedelta(days=1))
+    keep = [ln for ln in lines if not ln.strip().removeprefix("export ").strip().startswith("AS_OF=")]
+    if len(keep) == len(lines):
+        return False
+    env.write_text("\n".join(keep) + "\n", encoding="utf-8")
+    log.info("removed the old AS_OF line from .env: the dates now roll forward by themselves")
+    return True
 
 
 if __name__ == "__main__":

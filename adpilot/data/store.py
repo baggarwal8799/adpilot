@@ -14,8 +14,9 @@ import json
 import os
 import re
 import sqlite3
+import time
 from collections.abc import Iterable, Mapping
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -188,6 +189,12 @@ class BigQuerySource:
 class PerformanceStore:
     """Async, read-only access to the performance table. Blocking I/O runs in a worker thread.
 
+    Rolling dates: the data is loaded once, but the app always shows it as if its last day were yesterday. Every
+    date is moved forward by `shift` = (today - 1 day) - (last date in the table), so the demo keeps working on
+    every later day without reloading, and the dates it shows are real calendar dates. A query for start..end
+    reads start-shift..end-shift and moves each row's date forward by shift. With AS_OF set to the load day, or
+    ROLL_DATES=0, the shift is 0 and the stored dates are used as they are.
+
     The backend follows `settings.data_backend`: "sqlite" reads `settings.sqlite_path`; "bigquery" reads
     `{gcp_project}.{bq_dataset}.{bq_table}` (project defaults to the client's). `bigquery_client` replaces the
     default `google.cloud.bigquery.Client` (tests inject a fake one).
@@ -207,6 +214,42 @@ class PerformanceStore:
             self.source = BigQuerySource(bigquery_client, table_id, timeout_s=max(settings.http_timeout_s, 30.0))
         else:
             raise ValueError(f"unknown DATA_BACKEND {settings.data_backend!r}; use 'sqlite' or 'bigquery'")
+        self._settings = settings
+        self._raw_bounds: tuple[date, date] | None = None
+        self._raw_bounds_at = float("-inf")
+
+    _BOUNDS_TTL_S = 300.0  # the table changes only when scripts/load_data.py runs again
+
+    def _bounds_cached(self) -> tuple[date, date] | None:
+        if time.monotonic() - self._raw_bounds_at > self._BOUNDS_TTL_S:
+            self._raw_bounds = self.source.select_bounds()
+            self._raw_bounds_at = time.monotonic()
+        return self._raw_bounds
+
+    def _shift(self) -> tuple[timedelta, tuple[date, date] | None]:
+        """Days to move the stored dates forward so the last one is yesterday (0 when ROLL_DATES is off)."""
+        if not self._settings.roll_dates:
+            return timedelta(0), None
+        bounds = self._bounds_cached()
+        if bounds is None:
+            return timedelta(0), None
+        return (self._settings.as_of_date() - timedelta(days=1)) - bounds[1], bounds
+
+    def _select_shifted(self, start: date, end: date, platform: str | None,
+                        campaign_ids: list[str] | None) -> list[PerfRow]:
+        shift, _ = self._shift()
+        if not shift:
+            return self.source.select_rows(start, end, platform, campaign_ids)
+        rows = self.source.select_rows(start - shift, end - shift, platform, campaign_ids)
+        for r in rows:
+            r["date"] = (date.fromisoformat(r["date"]) + shift).isoformat()
+        return rows
+
+    def _bounds_shifted(self) -> tuple[date, date] | None:
+        if not self._settings.roll_dates:
+            return self.source.select_bounds()
+        shift, bounds = self._shift()
+        return None if bounds is None else (bounds[0] + shift, bounds[1] + shift)
 
     async def fetch_rows(
         self, start: date, end: date, platform: str | None = None, campaign_ids: list[str] | None = None
@@ -220,8 +263,8 @@ class PerformanceStore:
             raise ValueError(f"start {start} is after end {end}")
         if campaign_ids is not None and not campaign_ids:
             return []
-        return await asyncio.to_thread(self.source.select_rows, start, end, platform, campaign_ids)
+        return await asyncio.to_thread(self._select_shifted, start, end, platform, campaign_ids)
 
     async def date_bounds(self) -> tuple[date, date] | None:
         """(first date, last date) with data, or None when the table is empty."""
-        return await asyncio.to_thread(self.source.select_bounds)
+        return await asyncio.to_thread(self._bounds_shifted)

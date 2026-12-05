@@ -164,3 +164,24 @@ async def test_mock_state_survives_restart_and_seed_reuses_it(tmp_path: Path) ->
     assert report.created == []
     assert again["meta"]["campaigns"] == catalog["meta"]["campaigns"]
     assert again["google_ads"]["campaigns"] == catalog["google_ads"]["campaigns"]
+
+
+async def test_reporting_only_campaigns_are_never_created_on_either_platform() -> None:
+    """The scenario's reporting_only campaigns are background data: seeding creates none of them and the catalog it
+    writes does not list them (load_data.py and the tools append them with placeholder ids)."""
+    extra = SCENARIO["reporting_only"]
+    names = {c["name"] for p in ("meta", "google_ads") for c in extra[p]["campaigns"]}
+    names |= {a["name"] for c in extra["meta"]["campaigns"] for a in c["adsets"]}
+    names |= {g["name"] for c in extra["google_ads"]["campaigns"] for g in c["ad_groups"]}
+    assert len(names) == 30
+    meta_mock, google_mock = meta_app(), google_app()
+    catalog, report = await run_seed(meta_mock, google_mock)
+    m, g = meta_mock.state.store.data, google_mock.state.store.data
+    stored = {o["name"] for o in [*m["campaigns"].values(), *m["adsets"].values(), *g["campaigns"].values(),
+                                  *g["ad_groups"].values()]}
+    assert not names & stored
+    assert not any(n in line for n in names for line in report.created)
+    in_catalog = {c["name"] for p in ("meta", "google_ads") for c in catalog[p]["campaigns"]}
+    assert not names & in_catalog
+    assert counts(meta_mock, google_mock) == (N_META_CAMPAIGNS, N_ADSETS, N_GOOGLE_CAMPAIGNS, N_GOOGLE_CAMPAIGNS,
+                                              N_AD_GROUPS) == (2, 9, 2, 2, 4)

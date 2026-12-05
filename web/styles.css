@@ -133,6 +133,19 @@ q { quotes: "\201C" "\201D"; }
 }
 .banner[hidden] { display: none; }
 
+/* Always-visible note on where the data comes from (simulated, rolled forward daily) */
+.data-note {
+  margin: 0 20px 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--line-soft);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.data-note strong { color: var(--ink); font-weight: 600; }
+
 /* ------------------------------------------------------------------ buttons */
 .btn {
   display: inline-flex;

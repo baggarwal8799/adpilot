@@ -22,29 +22,34 @@ from google.genai import types
 
 from . import analytics as an
 from .config import ROOT, Settings
-from .data.catalog import Catalog, catalog_from_scenario, load_catalog, scenario_aliases
+from .data.catalog import Catalog, catalog_from_scenario, load_catalog, scenario_aliases, with_reporting_only
 from .data.store import PerformanceStore
 from .gate import ActionGate, GateError, ItemSpec
 from .platforms.base import AdPlatform, PlatformError
 
 log = logging.getLogger(__name__)
 SCENARIO = ROOT / "adpilot" / "data" / "scenario.json"
+NOT_CONNECTED = "NOT_CONNECTED"  # live status of a reporting-only object: it does not exist on the platform
 
 
 def load_catalog_or_scenario(s: Settings) -> Catalog:
-    """The seeded catalog (real platform ids). CATALOG_JSON (used on Agent Engine) wins over CATALOG_PATH."""
+    """The seeded catalog (real platform ids). CATALOG_JSON (used on Agent Engine) wins over CATALOG_PATH.
+
+    The scenario's reporting-only campaigns (performance data only, never on the platforms) are appended, as
+    scripts/load_data.py does, so the tools know every campaign the data has.
+    """
     inline = os.environ.get("CATALOG_JSON", "").strip()
     if inline:
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
             f.write(inline)
         try:
-            return load_catalog(f.name)
+            return with_reporting_only(load_catalog(f.name), SCENARIO)
         finally:
             os.unlink(f.name)
     if Path(s.catalog_path).exists():
-        return load_catalog(s.catalog_path)
+        return with_reporting_only(load_catalog(s.catalog_path), SCENARIO)
     log.warning("No catalog at %s: using scenario ids. Run scripts/seed_platforms.py first.", s.catalog_path)
-    return catalog_from_scenario(SCENARIO)
+    return with_reporting_only(catalog_from_scenario(SCENARIO), SCENARIO)
 
 
 class AgentTools:
@@ -67,10 +72,14 @@ class AgentTools:
             for a in camp["adsets"]:
                 out[a["id"]] = {"platform": "meta", "id": a["id"], "name": a["name"], "campaign_id": camp["id"],
                                 "campaign_name": camp["name"]}
+                if camp.get("reporting_only") or a.get("reporting_only"):
+                    out[a["id"]]["reporting_only"] = True
         for camp in (c.get("google_ads") or {}).get("campaigns", []):
             for g in camp["ad_groups"]:
                 out[g["id"]] = {"platform": "google_ads", "id": g["id"], "name": g["name"], "campaign_id": camp["id"],
                                 "campaign_name": camp["name"]}
+                if camp.get("reporting_only") or g.get("reporting_only"):
+                    out[g["id"]]["reporting_only"] = True
         return out
 
     @staticmethod
@@ -82,11 +91,14 @@ class AgentTools:
         for platform, camps in (("meta", c["meta"]["campaigns"]), ("google_ads", (c.get("google_ads") or {}).get("campaigns", []))):
             for x in camps:
                 ref = {"id": x["id"], "name": x["name"], "platform": platform}
+                if x.get("reporting_only"):
+                    ref["reporting_only"] = True
                 aliases = x.get("aliases") or fallback.get((platform, x.get("key", "")), [])
                 if aliases:
                     ref["aliases"] = list(aliases)
                 out.append(ref)
-        return out
+        # Seeded campaigns first (in catalog order), then the reporting-only background ones.
+        return sorted(out, key=lambda r: bool(r.get("reporting_only")))
 
     def _resolve_object(self, ref: str) -> dict | None:
         ref = str(ref).strip()
@@ -129,13 +141,18 @@ class AgentTools:
         by_campaign: dict[str, list[dict]] = {}
         for o in self.objects.values():
             by_campaign.setdefault(o["campaign_id"], []).append({"id": o["id"], "name": o["name"]})
+        note = ("A campaign's also_called names are its older names: the buyer may use them; it is the same "
+                "campaign. Answer with its current name.")
+        if any(c.get("reporting_only") for c in self.campaigns):
+            note += (" A campaign marked reporting_only is in the performance data only: it is not connected to the ad "
+                     "platform in this demo, so you can report on it but cannot change it.")
         return {"ok": True, "currency": self.catalog.get("currency", "INR"),
                 "campaigns": [{"name": c["name"], "platform": c["platform"],
                                **({"also_called": c["aliases"]} if c.get("aliases") else {}),
+                               **({"reporting_only": True} if c.get("reporting_only") else {}),
                                "ad_sets" if c["platform"] == "meta" else "ad_groups": by_campaign.get(c["id"], [])}
                               for c in self.campaigns],
-                "note": "A campaign's also_called names are its older names: the buyer may use them; it is the same "
-                        "campaign. Answer with its current name."}
+                "note": note}
 
     async def get_performance(self, campaign: str = "", period: str = "last 7 days") -> dict:
         as_of = self.s.as_of_date()
@@ -210,6 +227,10 @@ class AgentTools:
                 out["next_step"] = ("In this same turn, BEFORE speaking, call propose_action with action PAUSE and "
                                     f"ad_set_ids {ids}. Then explain the cause in one or two sentences and ask the yes/no "
                                     "question. Never ask the question before the proposal exists.")
+        elif recs and all(r.get("current_status") == NOT_CONNECTED for r in recs):
+            out["next_step"] = ("Explain the cause from the data, then say this campaign is reporting data only: it is not "
+                                "connected to the ad platform in this demo, so AdPilot cannot pause these ad sets; the "
+                                "buyer would change them in the platform directly. Do not propose anything.")
         elif recs and any(r.get("current_status") not in ("PAUSED", "OTHER") for r in recs):
             # Live status could not be read (token expired, rate limit, platform down): never guess it.
             plain = {"auth": "the access token has expired or is invalid, so the account needs reconnecting",
@@ -242,6 +263,8 @@ class AgentTools:
             o = self.objects.get(i)
             if not o:
                 return i, "unknown"
+            if o.get("reporting_only"):
+                return i, NOT_CONNECTED
             try:
                 return i, (await self._platform_for(o["platform"]).get_ad_set(i)).status
             except (PlatformError, GateError) as e:
@@ -253,7 +276,7 @@ class AgentTools:
         action = (action or "").upper().strip()
         if action not in ("PAUSE", "ACTIVATE", "SET_BUDGET"):
             return {"ok": False, "error": "action must be PAUSE, ACTIVATE or SET_BUDGET."}
-        specs, unknown, capped = [], [], None
+        specs, unknown, not_connected, capped = [], [], [], None
         limit = float(self.s.max_budget_change_pct)
         if action == "SET_BUDGET" and budget_change_pct and abs(budget_change_pct) > limit:
             # Over the per-action limit: propose the largest allowed step now and say so, instead of a round trip.
@@ -264,6 +287,9 @@ class AgentTools:
             if o is None:
                 unknown.append(str(ref))
                 continue
+            if o.get("reporting_only"):
+                not_connected.append(o["name"])
+                continue
             new_budget = None
             if action == "SET_BUDGET":
                 if not budget_change_pct:
@@ -273,6 +299,12 @@ class AgentTools:
                     return {"ok": False, "error": f"'{o['name']}' has no daily budget of its own."}
                 new_budget = _whole_rupees_toward(cur.daily_budget_minor, budget_change_pct)
             specs.append(ItemSpec(o["platform"], o["id"], action, new_budget))
+        if not_connected and not specs:
+            return {"ok": False, "error": f"{', '.join(not_connected)} {'is' if len(not_connected) == 1 else 'are'} in the "
+                                          "reporting data only: not connected to the ad platform in this demo, so AdPilot "
+                                          "cannot change "
+                                          f"{'it' if len(not_connected) == 1 else 'them'}."
+                                          + (f" Unknown ad sets: {', '.join(unknown)}." if unknown else "")}
         if unknown and not specs:
             return {"ok": False, "error": f"Unknown ad sets: {', '.join(unknown)}."}
         p = await self.gate.propose(specs, reason)
@@ -284,6 +316,8 @@ class AgentTools:
                                "old_daily_budget": an.format_inr((i.before_daily_budget_minor or 0) / 100)}
                               if i.action == "SET_BUDGET" else {})} for i in p.items],
                 "notes": p.notes + ([f"Unknown ad sets ignored: {', '.join(unknown)}"] if unknown else [])
+                + ([f"Reporting-only, not connected (cannot be changed), ignored: {', '.join(not_connected)}"]
+                   if not_connected else [])
                 + ([f"Asked for {capped[0]:+.0f}%, capped at {capped[1]:+.0f}%: changes are limited to {limit:.0f}% per "
                     "action. Tell the buyer it was capped and ask yes/no for the capped change."] if capped else []),
                 "next_step": "Ask the user a clear yes/no question. Do not execute until they answer."}

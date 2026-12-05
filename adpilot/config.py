@@ -76,7 +76,9 @@ class Settings:
     audit_path: str = field(default_factory=lambda: _env("AUDIT_PATH", str(ROOT / "var" / "audit.jsonl")))
     firestore_collection: str = field(default_factory=lambda: _env("FIRESTORE_COLLECTION", "adpilot_audit"))
     catalog_path: str = field(default_factory=lambda: _env("CATALOG_PATH", str(ROOT / "var" / "catalog.json")))
-    as_of: str = field(default_factory=lambda: _env("AS_OF", ""))  # YYYY-MM-DD; empty = today in IST
+    as_of: str = field(default_factory=lambda: _env("AS_OF", ""))  # YYYY-MM-DD; empty = today in IST (normal)
+    # Rolling dates (data/store.py): the data's last day always shows as yesterday, so it never goes stale.
+    roll_dates: bool = field(default_factory=lambda: _env_bool("ROLL_DATES", True))
 
     # Safety
     proposal_ttl_s: float = field(default_factory=lambda: _env_float("PROPOSAL_TTL_S", 120.0))
