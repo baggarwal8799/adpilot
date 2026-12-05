@@ -294,7 +294,7 @@ def test_account_overview_sorted_and_consistent(catalog):
     ov = account_overview(rows, start, end)
     assert [p["platform"] for p in ov["platforms"]] == ["meta", "google_ads"]
     spends = [c["spend"] for c in ov["campaigns"]]
-    assert spends == sorted(spends, reverse=True) and len(spends) == 4
+    assert spends == sorted(spends, reverse=True) and len(spends) == 8  # 6 Meta + 2 Google
     assert ov["campaigns"][0]["campaign_name"] == "Wedding Season Sale"
     assert abs(sum(p["spend"] for p in ov["platforms"]) - ov["total"]["spend"]) < 0.011
     assert abs(sum(c["revenue"] for c in ov["campaigns"]) - ov["total"]["revenue"]) < 0.03

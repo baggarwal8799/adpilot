@@ -144,6 +144,10 @@ def _meta_campaign(c: dict) -> MetaCampaign:
     camp: MetaCampaign = {"key": c["key"], "id": _fake_id("120", c["key"], 15), "name": c["name"], "adsets": adsets}
     if c.get("aliases"):
         camp["aliases"] = list(c["aliases"])
+    if "start_offset" in c:  # a newer campaign: no data before this many days ago
+        camp["start_offset"] = int(c["start_offset"])
+    if c.get("events"):  # harmless one-off dips long ago (simulate.py)
+        camp["events"] = [dict(e) for e in c["events"]]
     return camp
 
 

@@ -344,3 +344,90 @@ async def test_google_off_pause_names_google_ads_as_not_connected(meta_only):
     gid = next(o["id"] for o in t.objects.values() if o["platform"] == "google_ads")
     r = await t.propose_action("PAUSE", [gid], "test")
     assert not r["ok"] and "Google Ads is not connected in this demo" in r["error"]
+
+
+async def test_raising_budget_on_ad_sets_losing_money_warns_but_still_proposes(env):
+    """Live, 5 Dec: "Wedding Season Sale ka budget badha do" proposed +10% on the Video 07 ad sets at ROAS 0.69 with
+    no word about it. It must still propose (the buyer's call) and tell the agent to warn first."""
+    t, meta, _ = env
+    v7 = [o for o in meta.objects.values() if "Video 07" in o.name]
+    rt = next(o for o in meta.objects.values() if "Retargeting" in o.name)
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [o.id for o in v7] + [rt.id],
+                                            "reason": "x", "budget_change_pct": 10})
+    assert p["ok"] and len(p["items"]) == len(v7) + 1
+    warn = [n for n in p["notes"] if n.startswith("Losing money yesterday")]
+    assert len(warn) == 1 and "Retargeting" not in warn[0]
+    assert all(o.name in warn[0] for o in v7) and ("ROAS 0.6" in warn[0] or "ROAS 0.7" in warn[0])
+
+
+@pytest.mark.parametrize("pct, which", [(-10, "Video 07"), (10, "Retargeting")])
+async def test_no_money_warning_for_a_cut_or_a_profitable_ad_set(env, pct, which):
+    t, meta, _ = env
+    o = next(o for o in meta.objects.values() if which in o.name)
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [o.id], "reason": "x",
+                                            "budget_change_pct": pct})
+    assert p["ok"] and not any(n.startswith("Losing money") for n in p["notes"])
+
+
+async def test_money_warning_failure_never_blocks_the_proposal(env, monkeypatch):
+    t, meta, _ = env
+    o = next(o for o in meta.objects.values() if "Video 07" in o.name)
+
+    async def boom(*a, **k):
+        raise RuntimeError("store down")
+    monkeypatch.setattr(t.store, "fetch_rows", boom)
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [o.id], "reason": "x",
+                                            "budget_change_pct": 10})
+    assert p["ok"] and not any(n.startswith("Losing money") for n in p["notes"])
+
+
+async def test_reporting_only_is_explained_in_plain_words(env):
+    t, *_ = env
+    r = await t.dispatch("list_campaigns", {})
+    if any(c.get("reporting_only") for c in r["campaigns"]):
+        assert "never say \"reporting only\"" in r["note"]
+
+
+async def test_performance_answers_ad_level_questions(env):
+    """Live, 5 Dec: "which ad performs best?" got "I can't pull ad-level data". Each row carries the ad's creative."""
+    t, *_ = env
+    r = await t.dispatch("get_performance", {"campaign": "Wedding Season Sale", "period": "last 30 days"})
+    assert r["ok"] and r["ads"] and "ads_note" in r
+    names = {a["ad"] for a in r["ads"]}
+    assert "Video 07" in names
+    v7 = next(a for a in r["ads"] if a["ad"] == "Video 07")
+    assert v7["roas"] is not None and v7["ad_sets"] and v7["campaign"] == "Wedding Season Sale"
+    acct = await t.dispatch("get_performance", {"period": "last 30 days"})
+    assert acct["ok"] and acct["ads"] and all(a.get("creative_id") for a in acct["ads"])
+
+
+def test_ad_names_are_spoken_names():
+    from adpilot.tools import _ad_name, _by_ad
+    assert _ad_name("WS-VID-07") == "Video 07" and _ad_name("CR-DPA-01") == "Catalog ad 01" and _ad_name("odd") == "odd"
+    rows = [{"creative_id": None, "campaign_name": "G", "adset_name": "g", "spend": 5.0, "revenue": 9.0, "purchases": 1},
+            {"creative_id": "WS-VID-07", "campaign_name": "W", "adset_name": "a", "spend": 10.0, "revenue": 7.0, "purchases": 1},
+            {"creative_id": "WS-VID-07", "campaign_name": "W", "adset_name": "b", "spend": 10.0, "revenue": 7.0, "purchases": 2}]
+    out = _by_ad(rows)
+    assert len(out) == 1 and out[0]["roas"] == 0.7 and out[0]["purchases"] == 3 and out[0]["ad_sets"] == ["a", "b"]
+
+
+@pytest.mark.parametrize("ref", ["Video 07", "WS-VID-07", "video07"])
+async def test_an_ad_name_in_a_budget_change_is_explained(env, ref):
+    """Live check, 5 Dec: "Catalog ad 01 ka budget badha do" got "no ad set by that name". An ad's budget is on its ad sets."""
+    t, *_ = env
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [ref], "reason": "x", "budget_change_pct": 10})
+    assert not p["ok"] and "These are ads, not ad sets" in p["error"] and "Video 07" in p["error"]
+    assert t.gate.current() is None or t.gate.current().state != "PENDING"
+
+
+async def test_a_truly_unknown_name_is_still_unknown(env):
+    t, *_ = env
+    p = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ["Nonexistent 99"], "reason": "x"})
+    assert not p["ok"] and p["error"].startswith("Unknown ad sets")
+
+
+async def test_list_campaigns_names_each_campaigns_ads(env):
+    t, *_ = env
+    r = await t.dispatch("list_campaigns", {})
+    ws = next(c for c in r["campaigns"] if c["name"] == "Wedding Season Sale")
+    assert "Video 07" in ws.get("ads", []) and "is an ad, not an ad set" in r["note"]

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import math
 import logging
+import re
 import os
 import tempfile
 from datetime import timedelta
@@ -29,6 +30,11 @@ from .platforms.base import AdPlatform, PlatformError
 
 log = logging.getLogger(__name__)
 SCENARIO = ROOT / "adpilot" / "data" / "scenario.json"
+ADS_NOTE = ("'ads' is ad-level performance: each ad set runs one ad at a time, named by its creative (say 'Video 07', "
+            "never the id). Use it for any question about ads or creatives (best ad, worst ad, which ad to stop). The "
+            "ad table is spoken, not on screen. AdPilot can read ads but changes only ad sets (pause, resume, budget): "
+            "to stop one ad, offer to pause the ad sets running it, or suggest doing it in Ads Manager. An ad has no "
+            "budget of its own on Meta (the budget is on the ad set): for an ad's budget, offer its ad sets' budgets.")
 NOT_CONNECTED = "NOT_CONNECTED"  # live status of a reporting-only object: it does not exist on the platform
 
 
@@ -162,9 +168,23 @@ class AgentTools:
                 "campaign. Answer with its current name.")
         if any(c.get("reporting_only") for c in self.campaigns):
             note += (" A campaign marked reporting_only is in the performance data only: it is not connected to the ad "
-                     "platform in this demo, so you can report on it but cannot change it.")
+                     "platform in this demo, so you can report on it but cannot change it. Say that in plain words "
+                     "(\"it is only in the performance data, not in the connected Meta account, so I can't change it in "
+                     "this demo\"); never say \"reporting only\".")
+        ads: dict[str, set] = {}  # campaign id -> ad names running in the last 7 days (performance data)
+        try:
+            per = an.resolve_period("last 7 days", self.s.as_of_date())
+            for r in await self.store.fetch_rows(per.start, per.end):
+                if r.get("creative_id"):
+                    ads.setdefault(str(r["campaign_id"]), set()).add(_ad_name(r["creative_id"]))
+            note += (" 'ads' are the ads (creatives) each campaign ran in the last 7 days: a name like 'Video 07' or "
+                     "'Catalog ad 01' is an ad, not an ad set. An ad has no budget or switch of its own here: changes "
+                     "go to the ad sets running it.")
+        except Exception:
+            log.warning("ads for list_campaigns failed", exc_info=True)
         return {"ok": True, "currency": self.catalog.get("currency", "INR"),
                 "campaigns": [{"name": c["name"], "platform": c["platform"],
+                               **({"ads": sorted(ads[str(c["id"])])} if ads.get(str(c["id"])) else {}),
                                **({"also_called": c["aliases"]} if c.get("aliases") else {}),
                                **({"reporting_only": True} if c.get("reporting_only") else {}),
                                "ad_sets" if c["platform"] == "meta" else "ad_groups": by_campaign.get(c["id"], [])}
@@ -195,14 +215,14 @@ class AgentTools:
                 camp["name"], camp["platform"], label, start, end, summ, _by_adset_numbers(rows)))
             return {"ok": True, "campaign": camp["name"], "platform": camp["platform"], "period": label,
                     "period_note": per.note, "start": str(start), "end": str(end), "summary": _speakable(summ),
-                    "ad_sets": by_adset[:10], "on_screen": on_screen}
+                    "ad_sets": by_adset[:10], "ads": _by_ad(rows), "ads_note": ADS_NOTE, "on_screen": on_screen}
         ov = an.account_overview(rows, start, end)
         await self._hook("on_performance", _performance_for_ui(
             "Whole account", None, label, start, end, ov["total"],
             [{"name": c["campaign_name"], "platform": c["platform"], "spend": c["spend"], "revenue": c["revenue"],
               "roas": c["roas"], "purchases": c["purchases"]} for c in ov["campaigns"]], rows_are="campaigns"))
         return {"ok": True, "period": label, "period_note": per.note, "start": str(start), "end": str(end),
-                "overview": ov, "on_screen": on_screen}
+                "overview": ov, "ads": _by_ad(rows), "ads_note": ADS_NOTE, "on_screen": on_screen}
 
     async def diagnose_roas_change(self, campaign: str, day: str = "yesterday") -> dict:
         camp, err = self._resolve_campaign(campaign)
@@ -337,13 +357,23 @@ class AgentTools:
             return {"ok": False, "error": f"{', '.join(not_connected)} {'is' if len(not_connected) == 1 else 'are'} in the "
                                           "reporting data only: not connected to the ad platform in this demo, so AdPilot "
                                           "cannot change "
-                                          f"{'it' if len(not_connected) == 1 else 'them'}."
+                                          f"{'it' if len(not_connected) == 1 else 'them'}. Tell the buyer in plain "
+                                          "words: only in the performance data, not in the connected Meta account; "
+                                          "never say \"reporting only\"."
                                           + (f" Say plainly that {' and '.join(sorted(PLATFORM_NAMES.get(x, x) for x in off_platforms))}"
                                              f" {'is' if len(off_platforms) == 1 else 'are'} not connected in this demo, so "
                                              "nothing was changed there." if off_platforms else "")
                                           + (f" Unknown ad sets: {', '.join(unknown)}." if unknown else "")}
         if unknown and not specs:
+            ads = await self._ads_named(unknown)
+            if ads:  # "Catalog ad 01 ka budget badha do": an ad, not an ad set
+                return {"ok": False, "error": "These are ads, not ad sets: " + "; ".join(
+                    f"{n} runs in {', '.join(sets)}" for n, sets in ads.items()) + ". Tell the buyer in one sentence "
+                    "that on Meta an ad has no budget or switch of its own here: AdPilot changes the ad set it runs "
+                    "in. Offer to make this change on those ad sets instead (call propose_action with them if they "
+                    "agree). If an ad set is not connected in this demo, say so plainly."}
             return {"ok": False, "error": f"Unknown ad sets: {', '.join(unknown)}."}
+        losing = await self._losing_money(specs) if action == "SET_BUDGET" and budget_change_pct > 0 else []
         p = await self.gate.propose(specs, reason)
         pub = p.public()
         await self._hook("on_proposal", pub)
@@ -356,8 +386,50 @@ class AgentTools:
                 + ([f"Reporting-only, not connected (cannot be changed), ignored: {', '.join(not_connected)}"]
                    if not_connected else [])
                 + ([f"Asked for {capped[0]:+.0f}%, capped at {capped[1]:+.0f}%: changes are limited to {limit:.0f}% per "
-                    "action. Tell the buyer it was capped and ask yes/no for the capped change."] if capped else []),
+                    "action. Tell the buyer it was capped and ask yes/no for the capped change."] if capped else [])
+                + ([f"Losing money yesterday: {', '.join(f'{n} (ROAS {r:.2f})' for n, r in losing)}. Before the yes/no "
+                    "question, warn the buyer in one short clause that raising the budget spends more on "
+                    f"{'this ad set' if len(losing) == 1 else 'these ad sets'}, then ask yes/no as usual: it is their "
+                    "call, and a yes still goes ahead."] if losing else []),
                 "next_step": "Ask the user a clear yes/no question. Do not execute until they answer."}
+
+    async def _ads_named(self, refs: list[str]) -> dict[str, list[str]]:
+        """Which of these names are ads (creatives, e.g. "Video 07" / "WS-VID-07"), with the ad sets that ran them in
+        the last 7 days. Read from the performance data (cached); any failure just means none."""
+        try:
+            per = an.resolve_period("last 7 days", self.s.as_of_date())
+            rows = await self.store.fetch_rows(per.start, per.end)
+        except Exception:
+            log.warning("ad lookup failed", exc_info=True)
+            return {}
+        want = {re.sub(r"[^a-z0-9]", "", str(r).lower()): str(r) for r in refs}
+        found: dict[str, set] = {}
+        for r in rows:
+            cid = r.get("creative_id")
+            if not cid:
+                continue
+            name = _ad_name(cid)
+            for key in (re.sub(r"[^a-z0-9]", "", name.lower()), re.sub(r"[^a-z0-9]", "", cid.lower())):
+                if key in want:
+                    found.setdefault(name, set()).add(r["adset_name"])
+        return {n: sorted(v) for n, v in found.items()}
+
+    async def _losing_money(self, specs: list[ItemSpec]) -> list[tuple[str, float]]:
+        """The ad sets of a budget increase whose ROAS yesterday was below 1 (they lost money), for a warning. Read
+        from the performance data (cached), never from the ad platform; any failure just means no warning."""
+        try:
+            per = an.resolve_period("yesterday", self.s.as_of_date())
+            rows = await self.store.fetch_rows(per.start, per.end)
+            ids = {str(sp.object_id) for sp in specs}
+            agg: dict[str, list] = {}
+            for r in rows:
+                if str(r["adset_id"]) in ids:
+                    a = agg.setdefault(str(r["adset_id"]), [r["adset_name"], 0.0, 0.0])
+                    a[1] += r["spend"]; a[2] += r["revenue"]
+            return [(n, rev / sp) for n, sp, rev in agg.values() if sp > 0 and rev / sp < 1.0]
+        except Exception:  # a warning is a nicety: never block the proposal over it
+            log.warning("losing-money check failed", exc_info=True)
+            return []
 
     async def execute_approved_action(self, proposal_id: str) -> dict:
         p = await self.gate.execute(proposal_id)
@@ -404,7 +476,7 @@ class AgentTools:
                                       parameters=S(type=T.OBJECT, properties={})),
             types.FunctionDeclaration(
                 name="get_performance",
-                description="Read-only. Spend, revenue, ROAS, purchases and CPA for one campaign (with its ad sets) or the whole account.",
+                description="Read-only. Spend, revenue, ROAS, purchases and CPA for one campaign (with its ad sets and ads) or the whole account (with its campaigns and top ads). Use it for questions about ads / creatives too.",
                 parameters=S(type=T.OBJECT, properties={
                     "campaign": S(type=T.STRING, description="Campaign name as the user said it, e.g. 'Wedding Season Sale'. Empty = whole account."),
                     "period": S(type=T.STRING, description="'yesterday', 'last 7 days', 'last 30 days', 'this week', or 'YYYY-MM-DD to YYYY-MM-DD'."),
@@ -474,6 +546,37 @@ def _for_model(d: dict) -> dict:
                                         for k in ("spend", "revenue", "net_loss", "revenue_shortfall", "projected_daily_waste")
                                         if isinstance(ci.get(k), (int, float))}}
     return out
+
+
+_CREATIVE_KINDS = {"VID": "Video", "STA": "Static", "UGC": "UGC", "CAR": "Carousel", "DPA": "Catalog ad", "IMG": "Image",
+                   "REL": "Reel", "COL": "Collection", "CRT": "Creator video"}
+
+
+def _ad_name(creative_id: str) -> str:
+    """'WS-VID-07' -> 'Video 07': how a buyer says an ad's creative (ids are never read aloud)."""
+    parts = str(creative_id).split("-")
+    if len(parts) >= 3 and parts[-2] in _CREATIVE_KINDS:
+        return f"{_CREATIVE_KINDS[parts[-2]]} {parts[-1]}"
+    return str(creative_id)
+
+
+def _by_ad(rows: list[dict], limit: int = 12) -> list[dict]:
+    """Ad-level numbers: each ad set runs one ad at a time, identified by its creative, so rows are grouped by
+    creative. Sorted by spend; rows without a creative (other platforms) are left out."""
+    agg: dict[str, dict] = {}
+    for r in rows:
+        cid = r.get("creative_id")
+        if not cid:
+            continue
+        a = agg.setdefault(cid, {"ad": _ad_name(cid), "creative_id": cid, "campaign": r["campaign_name"],
+                                 "spend": 0.0, "revenue": 0.0, "purchases": 0, "ad_sets": set()})
+        a["spend"] += r["spend"]; a["revenue"] += r["revenue"]; a["purchases"] += r["purchases"]
+        a["ad_sets"].add(r["adset_name"])
+    out = sorted(agg.values(), key=lambda a: -a["spend"])[:limit]
+    return [{"ad": a["ad"], "creative_id": a["creative_id"], "campaign": a["campaign"],
+             "spend": an.format_inr(a["spend"]), "revenue": an.format_inr(a["revenue"]),
+             "roas": round(a["revenue"] / a["spend"], 2) if a["spend"] else None, "purchases": a["purchases"],
+             "ad_sets": sorted(a["ad_sets"])} for a in out]
 
 
 def _by_adset(rows: list[dict]) -> list[dict]:

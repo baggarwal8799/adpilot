@@ -158,7 +158,7 @@ def test_with_reporting_only_appends_marked_campaigns_with_unique_placeholder_id
     assert full["google_ads"]["campaigns"][:n_google] == core["google_ads"]["campaigns"]
     extra = full["meta"]["campaigns"][n_meta:] + full["google_ads"]["campaigns"][n_google:]
     assert [c["key"] for c in extra] == [c["key"] for p in ("meta", "google_ads")
-                                         for c in SCENARIO["reporting_only"][p]["campaigns"]]
+                                         for c in SCENARIO["reporting_only"].get(p, {}).get("campaigns", [])]
     for c in extra:
         assert c["reporting_only"] is True
         assert all(o["reporting_only"] is True for o in c.get("adsets", []) + c.get("ad_groups", []))
@@ -174,7 +174,7 @@ def test_with_reporting_only_works_on_a_seeded_catalog_file(tmp_path):
     path.write_text(json.dumps(seeded))
     full = with_reporting_only(load_catalog(path))
     assert full["meta"]["campaigns"][0]["id"] == "238500000000001"
-    assert sum(1 for _, c in _campaigns(full) if c.get("reporting_only")) == 8
+    assert sum(1 for _, c in _campaigns(full) if c.get("reporting_only")) == 4  # the Google Ads ones (the Meta four were seeded on 5 Dec)
     path.write_text(json.dumps(full))
     assert load_catalog(path) == full  # the merged catalog still validates
 
@@ -215,27 +215,26 @@ async def test_list_campaigns_marks_reporting_only(tmp_path, monkeypatch, full):
     t, *_ = _tools(tmp_path, monkeypatch, full)
     r = await t.dispatch("list_campaigns", {})
     flagged = [c["name"] for c in r["campaigns"] if c.get("reporting_only")]
-    assert flagged == ["Hair Care Evergreen", "Catalog Remarketing", "Kumkumadi Serum Launch", "South India Expansion",
-                       "Shopping - Bestsellers", "Search - Generic Skincare", "Search - Competitors",
+    assert flagged == ["Shopping - Bestsellers", "Search - Generic Skincare", "Search - Competitors",
                        "Performance Max - Core Range"]
-    assert [c["name"] for c in r["campaigns"][:4]] == ["Wedding Season Sale", "Always-on Prospecting", "Search - Brand",
-                                                       "Search - Wedding Gifting"]
+    assert [c["name"] for c in r["campaigns"][:4]] == ["Wedding Season Sale", "Always-on Prospecting", "Hair Care Evergreen",
+                                                       "Catalog Remarketing"]
     assert "reporting_only" in r["note"]
 
 
 async def test_reporting_only_objects_are_never_sent_to_a_platform(tmp_path, monkeypatch, full):
     t, meta, gads = _tools(tmp_path, monkeypatch, full)
-    r = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ["Cart Abandoners"], "reason": "x"})
-    assert not r["ok"] and "reporting data only" in r["error"] and "CR | Cart Abandoners 7d | DPA" in r["error"]
+    r = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ["Competitor Terms"], "reason": "x"})
+    assert not r["ok"] and "reporting data only" in r["error"] and "Competitor Terms" in r["error"]
     r = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": ["Face Serum"], "reason": "x",
                                             "budget_change_pct": -10})
     assert not r["ok"] and "reporting data only" in r["error"]
     assert meta.calls == [] and gads.calls == []
     # mixed with a seeded ad set: the seeded one is proposed, the other is listed as ignored
-    r = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ["Retargeting", "Cart Abandoners"],
+    r = await t.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ["Retargeting", "Competitor Terms"],
                                             "reason": "x"})
     assert r["ok"] and [i["name"] for i in r["items"]] == ["WS | Retargeting 30d | Carousel 03"]
-    assert any("CR | Cart Abandoners 7d | DPA" in n for n in r["notes"])
+    assert any("Competitor Terms" in n for n in r["notes"])
     assert {c[1] for c in meta.calls} <= {a["id"] for c in catalog_from_scenario()["meta"]["campaigns"] for a in c["adsets"]}
     s = await t.dispatch("get_ad_set_status", {"ad_set_ids": ["Hero SKUs", "Retargeting"]})
     assert [(a["name"], a["status"]) for a in s["ad_sets"]] == [("Hero SKUs", NOT_CONNECTED),
@@ -258,6 +257,9 @@ async def test_a_reporting_only_culprit_is_explained_but_never_proposed(tmp_path
     cat = copy.deepcopy(full)
     hc = next(c for c in cat["meta"]["campaigns"] if c["key"] == "hc")
     hc["adsets"][0].update(role="culprit", prev_creative="HC-REL-20")
+    hc["reporting_only"] = True  # since 5 Dec Hair Care is on Meta: mark it data-only here to keep the case covered
+    for a in hc["adsets"]:
+        a["reporting_only"] = True
     t, meta, _ = _tools(tmp_path, monkeypatch, cat)
     r = await t.dispatch("diagnose_roas_change", {"campaign": "Hair Care Evergreen"})
     assert r["ok"] and r["pattern"] == "isolated"
@@ -280,6 +282,8 @@ def test_load_data_builds_the_full_dataset_and_can_rebuild_the_original(tmp_path
     assert len(lines) == 5000
     assert load_data.main(["--out-dir", str(tmp_path), "--days", "30", "--core-only"]) == 0
     original = [json.loads(x) for x in (tmp_path / "ad_performance_daily.jsonl").read_text(encoding="utf-8").splitlines()]
+    newer = {"Hair Care Evergreen", "Catalog Remarketing", "Kumkumadi Serum Launch", "South India Expansion"}
+    original = [r for r in original if r["campaign_name"] not in newer]  # seeded on Meta since 5 Dec
     assert len(original) == 390
     # the exact rows of the dataset before it was enlarged (see test_dataset_invariants.CORE30_SHA)
     assert hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest() == (

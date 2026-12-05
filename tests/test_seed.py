@@ -170,10 +170,10 @@ async def test_reporting_only_campaigns_are_never_created_on_either_platform() -
     """The scenario's reporting_only campaigns are background data: seeding creates none of them and the catalog it
     writes does not list them (load_data.py and the tools append them with placeholder ids)."""
     extra = SCENARIO["reporting_only"]
-    names = {c["name"] for p in ("meta", "google_ads") for c in extra[p]["campaigns"]}
-    names |= {a["name"] for c in extra["meta"]["campaigns"] for a in c["adsets"]}
+    names = {c["name"] for p in ("meta", "google_ads") for c in extra.get(p, {}).get("campaigns", [])}
+    names |= {a["name"] for c in extra.get("meta", {}).get("campaigns", []) for a in c["adsets"]}
     names |= {g["name"] for c in extra["google_ads"]["campaigns"] for g in c["ad_groups"]}
-    assert len(names) == 30
+    assert len(names) == 13  # since 5 Dec only the Google Ads background campaigns stay data-only
     meta_mock, google_mock = meta_app(), google_app()
     catalog, report = await run_seed(meta_mock, google_mock)
     m, g = meta_mock.state.store.data, google_mock.state.store.data
@@ -184,4 +184,4 @@ async def test_reporting_only_campaigns_are_never_created_on_either_platform() -
     in_catalog = {c["name"] for p in ("meta", "google_ads") for c in catalog[p]["campaigns"]}
     assert not names & in_catalog
     assert counts(meta_mock, google_mock) == (N_META_CAMPAIGNS, N_ADSETS, N_GOOGLE_CAMPAIGNS, N_GOOGLE_CAMPAIGNS,
-                                              N_AD_GROUPS) == (2, 9, 2, 2, 4)
+                                              N_AD_GROUPS) == (6, 22, 2, 2, 4)

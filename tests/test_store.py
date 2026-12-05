@@ -55,7 +55,7 @@ async def test_fetch_all_rows_round_trips_exactly(store, rows):
 
 async def test_dates_are_inclusive(store):
     got = await store.fetch_rows(YESTERDAY, YESTERDAY)
-    assert len(got) == 13 and {r["date"] for r in got} == {YESTERDAY.isoformat()}
+    assert len(got) == 26 and {r["date"] for r in got} == {YESTERDAY.isoformat()}
     week = await store.fetch_rows(AS_OF - timedelta(days=7), YESTERDAY)
     assert len({r["date"] for r in week}) == 7
 
@@ -84,7 +84,7 @@ async def test_values_are_bound_not_interpolated(store, db):
     assert await store.fetch_rows(YESTERDAY, YESTERDAY, platform=hostile) == []
     assert await store.fetch_rows(YESTERDAY, YESTERDAY, campaign_ids=["x') OR 1=1 --"]) == []
     assert "meta" not in SQLITE_ROWS_SQL and "'" not in SQLITE_ROWS_SQL
-    assert len(await store.fetch_rows(YESTERDAY, YESTERDAY)) == 13  # table intact
+    assert len(await store.fetch_rows(YESTERDAY, YESTERDAY)) == 26  # table intact
 
 
 async def test_date_bounds(store, tmp_path):

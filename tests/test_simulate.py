@@ -115,9 +115,12 @@ def test_healthy_objects_are_stable(generated, catalog):
     for r in rows:
         by_obj[r["adset_id"]].append(r)
     healthy = [i for i, role in roles.items() if role == "healthy"]
-    assert len(healthy) == 8
+    assert len(healthy) == 20  # 8 + the 12 of the four campaigns created on Meta on 5 Dec
+    dips = {str(c["id"]): [(int(e["to_offset"]), int(e["from_offset"])) for e in c.get("events") or ()]
+            for c in catalog["meta"]["campaigns"]}  # Hair Care's one-off pixel outage, 26-27 days ago
     for obj_id in healthy:
-        own = by_obj[obj_id]
+        own = [r for r in by_obj[obj_id]
+               if not any(lo <= (as_of - date.fromisoformat(r["date"])).days <= hi for lo, hi in dips.get(r["campaign_id"], []))]
         overall = _sum_roas(own)
         for r in own:
             assert abs(r["revenue"] / r["spend"] / overall - 1) <= 0.10, r
@@ -129,7 +132,7 @@ def test_healthy_objects_are_stable(generated, catalog):
 def test_weak_stable_is_consistently_below_its_campaign_and_did_not_drop(generated, catalog):
     as_of, rows = generated
     weak = [i for i, role in _roles(catalog).items() if role == "weak_stable"]
-    assert len(weak) == 2  # one Meta ad set, one Google ad group
+    assert len(weak) == 3  # two Meta ad sets (ao_adv, hc_open), one Google ad group
     for obj_id in weak:
         own = [r for r in rows if r["adset_id"] == obj_id]
         campaign = [r for r in rows if r["campaign_id"] == own[0]["campaign_id"]]
@@ -223,7 +226,7 @@ def test_scenario_catalog_has_stable_unique_numeric_ids(catalog):
     ids = [a["id"] for c in catalog["meta"]["campaigns"] for a in c["adsets"]]
     ids += [c["id"] for c in catalog["meta"]["campaigns"] + catalog["google_ads"]["campaigns"]]
     ids += [g["id"] for c in catalog["google_ads"]["campaigns"] for g in c["ad_groups"]]
-    assert len(ids) == len(set(ids)) == 17  # 9 ad sets + 4 campaigns + 4 ad groups
+    assert len(ids) == len(set(ids)) == 34  # 22 ad sets + 8 campaigns + 4 ad groups
     assert all(i.isdigit() for i in ids)
     assert again["meta"] == catalog["meta"] and again["google_ads"] == catalog["google_ads"]
     ds_w = catalog["meta"]["campaigns"][0]["adsets"][0]

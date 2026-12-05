@@ -16,6 +16,29 @@
         {"key": "ao_ayur", "name": "AO | Ayurveda Interest | UGC 02", "daily_budget_inr": 9000, "creative": "AO-UGC-02", "role": "healthy"},
         {"key": "ao_yoga", "name": "AO | Yoga & Wellness | UGC 05", "daily_budget_inr": 7000, "creative": "AO-UGC-05", "role": "healthy"},
         {"key": "ao_adv", "name": "AO | Advantage+ Audience | Static 09", "daily_budget_inr": 11000, "creative": "AO-STA-09", "role": "weak_stable"}
+      ]},
+      {"key": "hc", "name": "Hair Care Evergreen", "objective": "OUTCOME_SALES",
+       "events": [{"from_offset": 27, "to_offset": 26, "roas_factor": 0.6, "note": "pixel outage on the hair care landing page"}],
+       "adsets": [
+        {"key": "hc_female", "name": "HC | Female 25-44 | Reels 21", "daily_budget_inr": 7000, "creative": "HC-REL-21", "role": "healthy"},
+        {"key": "hc_male", "name": "HC | Male 25-44 | Reels 22", "daily_budget_inr": 5000, "creative": "HC-REL-22", "role": "healthy"},
+        {"key": "hc_hairfall", "name": "HC | Hair Fall Concern | Image 14", "daily_budget_inr": 6000, "creative": "HC-IMG-14", "role": "healthy"},
+        {"key": "hc_open", "name": "HC | Open Targeting | Image 14", "daily_budget_inr": 4000, "creative": "HC-IMG-14", "role": "weak_stable"}
+      ]},
+      {"key": "cr", "name": "Catalog Remarketing", "objective": "OUTCOME_SALES", "adsets": [
+        {"key": "cr_cart", "name": "CR | Cart Abandoners 7d | DPA", "daily_budget_inr": 6000, "creative": "CR-DPA-01", "role": "healthy"},
+        {"key": "cr_viewers", "name": "CR | Product Viewers 14d | DPA", "daily_budget_inr": 5000, "creative": "CR-DPA-01", "role": "healthy"},
+        {"key": "cr_past", "name": "CR | Past Customers 180d | Cross-sell", "daily_budget_inr": 3000, "creative": "CR-DPA-02", "role": "healthy"}
+      ]},
+      {"key": "ks", "name": "Kumkumadi Serum Launch", "objective": "OUTCOME_SALES", "start_offset": 56, "adsets": [
+        {"key": "ks_skincare", "name": "KS | Skincare Enthusiasts | Creator 08", "daily_budget_inr": 6000, "creative": "KS-CRT-08", "role": "healthy"},
+        {"key": "ks_female", "name": "KS | Female 30-50 | Creator 19", "daily_budget_inr": 5000, "creative": "KS-CRT-19", "role": "healthy"},
+        {"key": "ks_collection", "name": "KS | Beauty Shoppers | Collection 06", "daily_budget_inr": 4000, "creative": "KS-COL-06", "role": "healthy"}
+      ]},
+      {"key": "si", "name": "South India Expansion", "objective": "OUTCOME_SALES", "adsets": [
+        {"key": "si_tn", "name": "SI | Tamil Nadu | Image 15", "daily_budget_inr": 4000, "creative": "SI-IMG-15", "role": "healthy"},
+        {"key": "si_ka", "name": "SI | Karnataka | Image 15", "daily_budget_inr": 3500, "creative": "SI-IMG-15", "role": "healthy"},
+        {"key": "si_kl", "name": "SI | Kerala | Reels 23", "daily_budget_inr": 3000, "creative": "SI-REL-23", "role": "healthy"}
       ]}
     ]
   },
@@ -33,33 +56,6 @@
   },
   "reporting_only_note": "Background campaigns that exist only in the performance data, to make the account realistic. They are NEVER created on Meta or Google Ads (seed_platforms.py reads only meta/google_ads above), get deterministic placeholder ids, and AdPilot can report on them but not change them. start_offset = first day with data (days before AS_OF; omitted = the whole history). events = harmless one-off dips at fixed offsets (never in the last 8 days, so they never touch yesterday or its 7-day baseline). Names avoid every word of the demo campaigns and ad sets so speech and name matching cannot confuse them.",
   "reporting_only": {
-    "meta": {
-      "campaigns": [
-        {"key": "hc", "name": "Hair Care Evergreen", "objective": "OUTCOME_SALES",
-         "events": [{"from_offset": 27, "to_offset": 26, "roas_factor": 0.6, "note": "pixel outage on the hair care landing page"}],
-         "adsets": [
-          {"key": "hc_female", "name": "HC | Female 25-44 | Reels 21", "daily_budget_inr": 7000, "creative": "HC-REL-21", "role": "healthy"},
-          {"key": "hc_male", "name": "HC | Male 25-44 | Reels 22", "daily_budget_inr": 5000, "creative": "HC-REL-22", "role": "healthy"},
-          {"key": "hc_hairfall", "name": "HC | Hair Fall Concern | Image 14", "daily_budget_inr": 6000, "creative": "HC-IMG-14", "role": "healthy"},
-          {"key": "hc_open", "name": "HC | Open Targeting | Image 14", "daily_budget_inr": 4000, "creative": "HC-IMG-14", "role": "weak_stable"}
-        ]},
-        {"key": "cr", "name": "Catalog Remarketing", "objective": "OUTCOME_SALES", "adsets": [
-          {"key": "cr_cart", "name": "CR | Cart Abandoners 7d | DPA", "daily_budget_inr": 6000, "creative": "CR-DPA-01", "role": "healthy"},
-          {"key": "cr_viewers", "name": "CR | Product Viewers 14d | DPA", "daily_budget_inr": 5000, "creative": "CR-DPA-01", "role": "healthy"},
-          {"key": "cr_past", "name": "CR | Past Customers 180d | Cross-sell", "daily_budget_inr": 3000, "creative": "CR-DPA-02", "role": "healthy"}
-        ]},
-        {"key": "ks", "name": "Kumkumadi Serum Launch", "objective": "OUTCOME_SALES", "start_offset": 56, "adsets": [
-          {"key": "ks_skincare", "name": "KS | Skincare Enthusiasts | Creator 08", "daily_budget_inr": 6000, "creative": "KS-CRT-08", "role": "healthy"},
-          {"key": "ks_female", "name": "KS | Female 30-50 | Creator 19", "daily_budget_inr": 5000, "creative": "KS-CRT-19", "role": "healthy"},
-          {"key": "ks_collection", "name": "KS | Beauty Shoppers | Collection 06", "daily_budget_inr": 4000, "creative": "KS-COL-06", "role": "healthy"}
-        ]},
-        {"key": "si", "name": "South India Expansion", "objective": "OUTCOME_SALES", "adsets": [
-          {"key": "si_tn", "name": "SI | Tamil Nadu | Image 15", "daily_budget_inr": 4000, "creative": "SI-IMG-15", "role": "healthy"},
-          {"key": "si_ka", "name": "SI | Karnataka | Image 15", "daily_budget_inr": 3500, "creative": "SI-IMG-15", "role": "healthy"},
-          {"key": "si_kl", "name": "SI | Kerala | Reels 23", "daily_budget_inr": 3000, "creative": "SI-REL-23", "role": "healthy"}
-        ]}
-      ]
-    },
     "google_ads": {
       "campaigns": [
         {"key": "g_shop", "name": "Shopping - Bestsellers", "daily_budget_inr": 8000,

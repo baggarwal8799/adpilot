@@ -79,6 +79,16 @@ def _object_ids(cat: Catalog) -> set[str]:
     return ids | {g["id"] for c in cat["google_ads"]["campaigns"] for g in c["ad_groups"]}
 
 
+ORIGINAL_META = {"ds", "ao"}  # the demo's first two Meta campaigns; the other four joined Meta on 5 Dec (Fix 08)
+
+
+def _core(cat: Catalog) -> Catalog:
+    """Only the original objects (the two first Meta campaigns + Google Ads), whose numbers must never move."""
+    cat = copy.deepcopy(cat)
+    cat["meta"]["campaigns"] = [c for c in cat["meta"]["campaigns"] if c["key"] in ORIGINAL_META]
+    return cat
+
+
 def _seeded(cat: Catalog) -> Catalog:
     cat = copy.deepcopy(cat)
     for i, c in enumerate(cat["meta"]["campaigns"]):
@@ -133,7 +143,7 @@ def _tools(tmp_path, monkeypatch, as_of: date, *, core_only: bool = False, catal
 @pytest.mark.parametrize("as_of", AS_OFS)
 def test_original_objects_last_30_days_are_byte_identical(tmp_path, monkeypatch, as_of):
     day = date.fromisoformat(as_of)
-    core = catalog_from_scenario()
+    core = _core(catalog_from_scenario())
     assert _sha(generate_rows(core, day, days=30)) == CORE30_SHA[as_of]
     _, rows, _ = _tools(tmp_path, monkeypatch, day)
     ids, start = _object_ids(core), (day - timedelta(days=30)).isoformat()
@@ -145,7 +155,7 @@ async def test_seeded_ids_keep_every_number(tmp_path, monkeypatch):
     as_of = date(2026, 12, 4)
     seeded = _seeded(catalog_from_scenario())
     t, rows, _ = _tools(tmp_path, monkeypatch, as_of, catalog_file=seeded)
-    ids, start = _object_ids(seeded), (as_of - timedelta(days=30)).isoformat()
+    ids, start = _object_ids(_core(seeded)), (as_of - timedelta(days=30)).isoformat()
     assert _sha([r for r in rows if r["adset_id"] in ids and r["date"] >= start]) == SEEDED_CORE30_SHA
     r = await t.dispatch("diagnose_roas_change", {"campaign": DEMO_CAMPAIGN, "day": "yesterday"})
     assert r["ok"], r
@@ -257,7 +267,11 @@ async def test_ad_set_names_resolve_as_before(tmp_path, monkeypatch):
     refs = {"retargeting", "women", "men", "lookalike", "broad", "gifting interests", "advantage", "advantage+",
             "yoga", "ayurveda", "gift hampers", "ayurvedic gifts", "hampers", "video 07", "carousel", "static 11",
             "ugc", "metros", "buyers", "brand", "exact", "phrase", "interest"}
+    original = {c["id"] for c in _core(catalog_from_scenario())["meta"]["campaigns"]}
+    original |= {c["id"] for c in catalog_from_scenario()["google_ads"]["campaigns"]}
     for o in core.objects.values():
+        if str(o["campaign_id"]) not in {str(i) for i in original}:
+            continue  # the four campaigns seeded on Meta on 5 Dec have their own names
         words = o["name"].replace("|", " ").split()
         refs |= {o["name"], o["id"], *words, *(" ".join(words[i:i + 2]) for i in range(len(words) - 1))}
     for ref in sorted(refs):
