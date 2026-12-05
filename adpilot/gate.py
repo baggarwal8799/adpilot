@@ -497,7 +497,8 @@ class ActionGate:
             if p.state == "DENIED":
                 raise GateError("The user said no to that proposal, so it is closed and nothing was changed. If the user "
                                "has now changed their mind, call propose_action again with the same ad sets and ask "
-                               "them to confirm with yes or no.")
+                               "them to confirm with yes or no. If you already said you were doing it, correct that first: say plainly "
+                               "that nothing was changed.")
             if p.state != "APPROVED":
                 if p.lone_yes_heard and p.last_verdict == "AMBIGUOUS":
                     p.lone_yes_refused_at = self.clock()

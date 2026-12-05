@@ -26,3 +26,23 @@ def test_wait_question_is_never_a_yes():
 def test_leave_them_running_is_a_no(text):
     """Matrix K02, 5 Dec: "No, leave them running" was transcribed "Now, leave them running" and stayed open."""
     assert classify(text, "PAUSE", count=3).verdict == "DENY"
+
+
+@pytest.mark.parametrize("text", ["Haan. Wait, what's the spend on those?", "Okay, wait, how much?",
+                                  "Haan ji, ek minute, kitna spend hua?", "Yes but wait, which ones?",
+                                  "Theek hai, wait, kaunse?", "Hmm, hold on, why these three?", "haan haan wait kitna"])
+def test_yes_or_filler_then_wait_question_keeps_it_open(text):
+    """Live, 5 Dec: speech recognition joined a lone "Haan." to "Wait, what's the spend on those?" and the
+    proposal was cancelled, so the buyer's next "haan, kar do" changed nothing."""
+    assert classify(text, "PAUSE", count=3).verdict == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("text", ["Haan. Wait.", "Haan, wait, don't pause.", "Yes wait no", "Okay, hold on, not now",
+                                  "Haan, wait, what? No, stop", "Yes. Actually no, wait.", "No, wait, what is it?",
+                                  "Nahi, wait, kitna?"])
+def test_yes_then_wait_with_a_negative_or_alone_still_cancels(text):
+    assert classify(text, "PAUSE", count=3).verdict == "DENY"
+
+
+def test_yes_then_wait_question_is_never_a_yes():
+    assert classify("Haan, wait, what? Yes pause them", "PAUSE", count=3).verdict != "AFFIRM"

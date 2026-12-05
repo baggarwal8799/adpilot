@@ -479,3 +479,18 @@ async def test_one_failure_does_not_stop_the_others_running_at_the_same_time(env
     assert [i.result for i in p.items] == ["done", "failed", "done"]
     assert p.state == "FAILED" or p.state == "PARTIAL"
     assert meta.objects["1"].status == "PAUSED" and meta.objects["3"].status == "PAUSED"
+
+
+async def test_execute_after_a_no_tells_the_agent_to_correct_itself(env):
+    """Live, 5 Dec: the agent said "pausing now" before the server refused a closed proposal; the refusal must
+    tell it to say plainly that nothing was changed."""
+    gate, meta, clock, _ = env
+    p = await gate.propose(specs("1"), "r")
+    gate.note_agent_speech("Shall I pause these three ad sets? Say yes to pause, or no to keep them running.")
+    await say(gate, "no, keep them running")
+    assert gate.current().state == "DENIED"
+    with pytest.raises(GateError, match="nothing was changed"):
+        await gate.execute(p.id)
+    with pytest.raises(GateError, match="correct that first"):
+        await gate.execute(p.id)
+    assert (await meta.get_ad_set("1")).status == "ACTIVE"

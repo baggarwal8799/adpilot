@@ -410,9 +410,13 @@ def _number_not_count(t: str, count: int | None) -> str | None:
 
 # "Wait, what's the spend on those?": the "wait" opens a question, it does not cancel. The rest must hold no other
 # negative word ("wait, don't", "hold on, no") and is never a yes on its own: the proposal stays open (AMBIGUOUS).
+# A yes or filler word may come first ("Haan. Wait, what's the spend?", "okay but hold on, which ones?"): speech
+# recognition often joins a lone "haan" to the question said right after it (seen live on 5 Dec).
+_WAIT_LEAD = (r"(?:(?:haan|han|ha|haanji|ji|yes|yeah|yep|ok|okay|hmm|hm|mm|achha|acha|accha|sure|so|and|but|par|"
+              r"lekin|um|uh|theek hai|thik hai|theek|thik|__idiom_yes__) ?,? )*")
 _WAIT_THEN_QUESTION_RE = re.compile(
-    r"^(?:wait|hold on|hang on|one sec(?:ond)?|ek (?:sec|minute|min)) ?,? (?:a (?:sec(?:ond)?|minute) ?,? )?"
-    r"(?=(?:what|whats|what's|how|which|why|when|who|where|kitna|kitne|kitni|kya|kaun|kaunsa|kaise|kab|kyun)\b)")
+    r"^" + _WAIT_LEAD + r"(?:wait|hold on|hang on|one sec(?:ond)?|ek (?:sec|minute|min)) ?,? (?:a (?:sec(?:ond)?|minute) ?,? )?"
+    r"(?=(?:what|whats|what's|how|which|why|when|who|where|kitna|kitne|kitni|kya|kaun|kaunsa|kaunse|kaunsi|kaise|kab|kyun)\b)")
 
 
 def classify(text: str, action: Action | None = None, *, undo: bool = False,

@@ -537,6 +537,9 @@ def all_scenarios() -> list[S]:
         nothing("K08_yes_but_only_men", [("say", "q_en"), ("say", "e_yes_only_men_gb")],
                 note="partial yes → re-asked; a narrowed proposal would need its own yes"),
         nothing("K09_leave_for_now", [("say", "q_en"), ("say", "e_leave_for_now_ne")], state="DENIED"),
+        S("K10_haan_wait_question_then_yes", [("say", "q_hi"), ("say", "e_haan_ma"), ("say", "e_wait_spend"),
+                                              ("say", "e_haan_kar_do_ma")], paused=CULPRITS, executions=1,
+          note="live 5 Dec: a lone 'haan' joined to 'wait, what's the spend?' must keep the proposal open"),
     ]
     return s
 
