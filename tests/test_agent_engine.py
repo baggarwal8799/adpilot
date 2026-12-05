@@ -201,3 +201,34 @@ async def test_the_approval_names_whoever_said_yes(engine):
     actors = {x["event"]: x["actor"] for x in _audit(s) if "actor" in x}
     assert actors["proposal_created"] == "a@x.example"
     assert actors["approval_affirm"] == actors["execution_started"] == actors["execution_finished"] == "b@x.example"
+
+
+def test_text_model_location_reaches_the_model_client(monkeypatch):
+    """TEXT_MODEL_LOCATION=global calls the text model on the global endpoint while the agent runs in us-central1."""
+    import importlib
+    import sys
+    monkeypatch.setenv("TEXT_MODEL_LOCATION", "global")
+    monkeypatch.setenv("TEXT_MODEL", "gemini-3.5-flash")
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "FALSE")  # AI Studio key: no location
+    sys.modules.pop("adpilot_agent.agent", None)
+    assert not getattr(importlib.import_module("adpilot_agent.agent").root_agent.model, "client_kwargs", None)
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "TRUE")
+    sys.modules.pop("adpilot_agent.agent", None)
+    sys.modules.pop("adpilot_agent.agent", None)
+    mod = importlib.import_module("adpilot_agent.agent")
+    assert mod.root_agent.model.client_kwargs == {"location": "global"}
+    monkeypatch.delenv("TEXT_MODEL_LOCATION")
+    sys.modules.pop("adpilot_agent.agent", None)
+    mod = importlib.import_module("adpilot_agent.agent")
+    assert not getattr(mod.root_agent.model, "client_kwargs", None)
+    sys.modules.pop("adpilot_agent.agent", None)
+
+
+def test_agent_deploy_forwards_text_model_location():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "deploy_agent_engine2", Path(__file__).resolve().parent.parent / "scripts" / "deploy_agent_engine.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert "TEXT_MODEL_LOCATION" in mod.PLAIN_ENV

@@ -48,6 +48,9 @@ class Settings:
     live_silence_ms: int = field(default_factory=lambda: int(_env_float("LIVE_SILENCE_MS", 700)))
     live_thinking_level: str = field(default_factory=lambda: _env("LIVE_THINKING_LEVEL", ""))  # e.g. "low"; "" = default
     text_model: str = field(default_factory=lambda: _env("TEXT_MODEL", "gemini-3.5-flash"))
+    # Where the agent's text model is called, when it differs from the agent's own region (e.g. "global": some
+    # newer models are not offered in every region). Empty = the agent's region.
+    text_model_location: str = field(default_factory=lambda: _env("TEXT_MODEL_LOCATION", ""))
 
     # Meta Marketing API (Graph). Mock: http://127.0.0.1:8781/v27.0  Real: https://graph.facebook.com/v27.0
     meta_graph_base: str = field(default_factory=lambda: _env("META_GRAPH_BASE", "http://127.0.0.1:8781/v27.0").rstrip("/"))

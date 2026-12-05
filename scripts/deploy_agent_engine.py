@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "agent_engine"))
 
 PLAIN_ENV = ["META_GRAPH_BASE", "META_AD_ACCOUNT_ID", "GOOGLE_ADS_ENABLED", "GOOGLE_ADS_BASE", "GOOGLE_OAUTH_TOKEN_URL",
-             "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_ADS_CUSTOMER_ID", "GOOGLE_ADS_LOGIN_CUSTOMER_ID", "TEXT_MODEL",
+             "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_ADS_CUSTOMER_ID", "GOOGLE_ADS_LOGIN_CUSTOMER_ID", "TEXT_MODEL", "TEXT_MODEL_LOCATION",
              "BQ_DATASET", "BQ_TABLE", "FIRESTORE_COLLECTION", "PROPOSAL_TTL_S", "MAX_BUDGET_CHANGE_PCT",
              "MIN_DAILY_BUDGET_MINOR", "OPERATOR_NAME"]
 # AS_OF is never forwarded: the agent uses the real date and the store rolls the data forward (data/store.py).

@@ -241,6 +241,9 @@ root_agent = Agent(
     name="adpilot",
     # retry 429 / 503 ("model is experiencing high demand") with backoff instead of failing the user's turn
     model=Gemini(model=load_settings().text_model,
+                 # Vertex only: an AI Studio key has no locations.
+                 **({"client_kwargs": {"location": load_settings().text_model_location}}
+                    if load_settings().text_model_location and load_settings().use_vertex else {}),
                  retry_options=types.HttpRetryOptions(attempts=8, initial_delay=2.0, max_delay=60.0, exp_base=2.0,
                                                       http_status_codes=[408, 429, 500, 502, 503, 504])),
     description="Diagnoses why ad performance changed on Meta and Google Ads and, with the buyer's approval, "
