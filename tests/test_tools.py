@@ -277,3 +277,70 @@ async def test_rolling_dates_demo_still_works_days_after_the_load(env, monkeypat
     assert after["cause_impact"] == before["cause_impact"]
     perf = await t2.dispatch("get_performance", {"campaign": "wedding season sale", "period": "yesterday"})
     assert perf["ok"] and perf["end"] == str(later - timedelta(days=1))
+
+
+@pytest.fixture
+def meta_only(env):
+    """Google Ads switched off (as on the deployed app): the catalog still has the Google campaigns."""
+    t, meta, hooks = env
+    plats = {"meta": meta}
+    t2 = AgentTools(t.s, t.store, plats, ActionGate(plats, t.gate.audit, t.s, sleep=no_sleep), t.catalog,
+                    hooks={"session": hooks})
+    return t2, meta
+
+
+async def test_google_off_campaigns_are_left_out(meta_only):
+    """The Meta-only demo shows Meta only: Google campaigns are not listed, and naming one says it is not connected."""
+    t, _ = meta_only
+    camps = (await t.list_campaigns())["campaigns"]
+    assert camps and all(c["platform"] == "meta" for c in camps)
+    assert all(not c.get("reporting_only") for c in camps if c["name"] == "Wedding Season Sale")
+    g = t.offline_campaigns[0]
+    r = await t.diagnose_roas_change(g["name"])
+    assert not r["ok"] and "Google Ads campaign, and Google Ads is not connected in this demo" in r["error"]
+    r = await t.get_performance(g["name"])
+    assert not r["ok"] and "not connected" in r["error"]
+
+
+async def test_google_off_rows_are_hidden_from_the_account_overview(tmp_path, monkeypatch):
+    from adpilot.data.store import PerformanceStore
+    from datetime import date
+    monkeypatch.setenv("GOOGLE_ADS_ENABLED", "false")
+    s = Settings()
+    if s.data_backend != "sqlite":
+        pytest.skip("sqlite only")
+    store = PerformanceStore(s)
+    rows = await store.fetch_rows(date(2000, 1, 1), date(2100, 1, 1))
+    assert rows and all(r["platform"] == "meta" for r in rows)
+    assert await store.fetch_rows(date(2000, 1, 1), date(2100, 1, 1), platform="google_ads") == []
+
+
+async def test_google_off_status_is_not_connected_not_an_error(meta_only):
+    """Seen live 5 Dec: "Search - Brand ... status abhi available nahi hai, error dikha raha hai"."""
+    t, _ = meta_only
+    g = next(o for o in t.objects.values() if o["platform"] == "google_ads")
+    r = await t.get_ad_set_status([g["id"]])
+    assert r["ok"] and r["ad_sets"][0]["status"] == "NOT_CONNECTED"
+    assert "not an error" in r["note"]
+
+
+async def test_google_off_propose_says_not_connected(meta_only):
+    t, _ = meta_only
+    g = next(o for o in t.objects.values() if o["platform"] == "google_ads")
+    r = await t.propose_action("PAUSE", [g["id"]], "test")
+    assert not r["ok"] and "not connected" in r["error"]
+
+
+async def test_status_note_only_when_not_connected(env):
+    t, _, _ = env
+    a = next(o for o in t.objects.values() if o["platform"] == "meta" and not o.get("reporting_only"))
+    r = await t.get_ad_set_status([a["id"]])
+    assert "note" not in r and r["ad_sets"][0]["status"] == "ACTIVE"
+
+
+async def test_google_off_pause_names_google_ads_as_not_connected(meta_only):
+    """5 Dec wide run: with Google Ads off the agent said 'not connected to the ad platform' without naming it."""
+    t, _ = meta_only
+    gid = next(o["id"] for o in t.objects.values() if o["platform"] == "google_ads")
+    r = await t.propose_action("PAUSE", [gid], "test")
+    assert not r["ok"] and "Google Ads is not connected in this demo" in r["error"]

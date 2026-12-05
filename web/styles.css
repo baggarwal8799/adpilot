@@ -102,7 +102,9 @@ q { quotes: "\201C" "\201D"; }
   color: var(--muted);
 }
 .status > li { white-space: nowrap; }
-.status > li + li::before { content: "·"; margin: 0 7px; color: var(--faint); }
+/* the dot ends the item before it, so a wrapped line never starts with a dot */
+.status > li:not(:last-child)::after { content: "·"; margin: 0 7px; color: var(--faint); }
+.status > li.status-conn::after { margin-left: 1px; }  /* its flex gap (6px) already adds the rest */
 .status [id^="chip-"]:not(.status-conn) { color: var(--ink); }
 
 .status-conn { display: inline-flex; align-items: baseline; gap: 6px; color: var(--ink); }
@@ -423,6 +425,7 @@ h2 { font: 600 13px/1.35 var(--font); }
   white-space: nowrap;
 }
 
+.row-sub { display: block; font-size: 12px; color: var(--muted); }
 .f-figures {
   display: grid;
   grid-template-columns: repeat(3, auto);

@@ -52,6 +52,9 @@ def load_catalog_or_scenario(s: Settings) -> Catalog:
     return with_reporting_only(catalog_from_scenario(SCENARIO), SCENARIO)
 
 
+
+PLATFORM_NAMES = {"meta": "Meta", "google_ads": "Google Ads"}
+
 class AgentTools:
     def __init__(self, settings: Settings, store: PerformanceStore, platforms: dict[str, AdPlatform],
                  gate: ActionGate, catalog: Catalog, hooks: dict | None = None):
@@ -63,6 +66,16 @@ class AgentTools:
         self.hooks = hooks if hooks is not None else {}
         self.objects = self._index_objects(catalog)
         self.campaigns = self._index_campaigns(catalog)
+        # A platform with no connection here (Google Ads off) has performance data only: its campaigns are
+        # reporting-only, so the agent says "not connected in this demo" instead of reading a status that fails.
+        for ref in [*self.objects.values(), *self.campaigns]:
+            if ref["platform"] not in platforms:
+                ref["reporting_only"] = True
+        # A platform switched off is left out of the demo entirely (its rows are hidden in the store too); a request
+        # that names one of its campaigns is told plainly that it is not connected.
+        self.offline_campaigns = [c for c in self.campaigns if c["platform"] not in platforms]
+        self.campaigns = [c for c in self.campaigns if c["platform"] in platforms]
+        self.campaigns.sort(key=lambda r: bool(r.get("reporting_only")))
 
     # ------------------------------------------------------------------ catalog indexes
     @staticmethod
@@ -129,6 +142,10 @@ class AgentTools:
         r = an.resolve_campaign(query or "", self.campaigns)
         if r.get("match"):
             return r["match"], None
+        if self.offline_campaigns and (off := an.resolve_campaign(query or "", self.offline_campaigns).get("match")):
+            name = PLATFORM_NAMES.get(off["platform"], off["platform"])
+            return None, (f"'{off['name']}' is a {name} campaign, and {name} is not connected in this demo: only "
+                          f"{', '.join(sorted(PLATFORM_NAMES.get(p, p) for p in self.platforms))} is. Say so plainly.")
         cands = [c["name"] for c in r.get("candidates", [])]
         if cands:
             return None, f"'{query}' could match {', '.join(cands)}. Ask the user which one."
@@ -169,14 +186,23 @@ class AgentTools:
         rows = await self.store.fetch_rows(start, end, campaign_ids=[camp["id"]] if camp else None)
         if not rows:
             return {"ok": False, "error": f"No data for {label} ({start} to {end})."}
+        on_screen = ("These numbers are now shown on the buyer's screen as a table in the Diagnosis panel. If they ask to "
+                     "see them on screen, say they are there.")
         if camp:
             summ = an.summarize(rows, start, end)
             by_adset = _by_adset(rows)
+            await self._hook("on_performance", _performance_for_ui(
+                camp["name"], camp["platform"], label, start, end, summ, _by_adset_numbers(rows)))
             return {"ok": True, "campaign": camp["name"], "platform": camp["platform"], "period": label,
                     "period_note": per.note, "start": str(start), "end": str(end), "summary": _speakable(summ),
-                    "ad_sets": by_adset[:10]}
+                    "ad_sets": by_adset[:10], "on_screen": on_screen}
+        ov = an.account_overview(rows, start, end)
+        await self._hook("on_performance", _performance_for_ui(
+            "Whole account", None, label, start, end, ov["total"],
+            [{"name": c["campaign_name"], "platform": c["platform"], "spend": c["spend"], "revenue": c["revenue"],
+              "roas": c["roas"], "purchases": c["purchases"]} for c in ov["campaigns"]], rows_are="campaigns"))
         return {"ok": True, "period": label, "period_note": per.note, "start": str(start), "end": str(end),
-                "overview": an.account_overview(rows, start, end)}
+                "overview": ov, "on_screen": on_screen}
 
     async def diagnose_roas_change(self, campaign: str, day: str = "yesterday") -> dict:
         camp, err = self._resolve_campaign(campaign)
@@ -255,8 +281,13 @@ class AgentTools:
         objs = [self._resolve_object(x) for x in ad_set_ids or []]
         unknown = [x for x, o in zip(ad_set_ids or [], objs) if o is None]
         statuses = await self._live_statuses([o["id"] for o in objs if o])
-        return {"ok": True, "ad_sets": [{"name": o["name"], "platform": o["platform"], "status": statuses.get(o["id"], "unknown")}
-                                        for o in objs if o], "unknown": unknown}
+        out = {"ok": True, "ad_sets": [{"name": o["name"], "platform": o["platform"], "status": statuses.get(o["id"], "unknown")}
+                                       for o in objs if o], "unknown": unknown}
+        if NOT_CONNECTED in statuses.values():
+            out["note"] = ("NOT_CONNECTED is not an error: that ad set is in the performance data only, its platform is "
+                           "not connected in this demo, so its live status cannot be read and AdPilot cannot change it. "
+                           "Say so plainly, and still give its performance numbers if the buyer wants them.")
+        return out
 
     async def _live_statuses(self, ids: list[str]) -> dict[str, str]:
         async def one(i: str) -> tuple[str, str]:
@@ -277,6 +308,7 @@ class AgentTools:
         if action not in ("PAUSE", "ACTIVATE", "SET_BUDGET"):
             return {"ok": False, "error": "action must be PAUSE, ACTIVATE or SET_BUDGET."}
         specs, unknown, not_connected, capped = [], [], [], None
+        off_platforms: set[str] = set()
         limit = float(self.s.max_budget_change_pct)
         if action == "SET_BUDGET" and budget_change_pct and abs(budget_change_pct) > limit:
             # Over the per-action limit: propose the largest allowed step now and say so, instead of a round trip.
@@ -289,6 +321,8 @@ class AgentTools:
                 continue
             if o.get("reporting_only"):
                 not_connected.append(o["name"])
+                if o["platform"] not in self.platforms:
+                    off_platforms.add(o["platform"])
                 continue
             new_budget = None
             if action == "SET_BUDGET":
@@ -304,6 +338,9 @@ class AgentTools:
                                           "reporting data only: not connected to the ad platform in this demo, so AdPilot "
                                           "cannot change "
                                           f"{'it' if len(not_connected) == 1 else 'them'}."
+                                          + (f" Say plainly that {' and '.join(sorted(PLATFORM_NAMES.get(x, x) for x in off_platforms))}"
+                                             f" {'is' if len(off_platforms) == 1 else 'are'} not connected in this demo, so "
+                                             "nothing was changed there." if off_platforms else "")
                                           + (f" Unknown ad sets: {', '.join(unknown)}." if unknown else "")}
         if unknown and not specs:
             return {"ok": False, "error": f"Unknown ad sets: {', '.join(unknown)}."}
@@ -453,6 +490,26 @@ def _by_adset(rows: list[dict]) -> list[dict]:
     for o in out:
         o.pop("_spend")
     return out
+
+
+def _by_adset_numbers(rows: list[dict]) -> list[dict]:
+    """Per ad set sums as numbers (for the screen), highest spend first."""
+    agg: dict[str, dict] = {}
+    for r in rows:
+        a = agg.setdefault(r["adset_id"], {"name": r["adset_name"], "platform": r.get("platform"), "spend": 0.0,
+                                           "revenue": 0.0, "purchases": 0})
+        a["spend"] += r["spend"]; a["revenue"] += r["revenue"]; a["purchases"] += r["purchases"]
+    out = [{**a, "spend": round(a["spend"], 2), "revenue": round(a["revenue"], 2),
+            "roas": round(a["revenue"] / a["spend"], 2) if a["spend"] else None} for a in agg.values()]
+    out.sort(key=lambda x: (-x["spend"], x["name"]))
+    return out
+
+
+def _performance_for_ui(title: str, platform: str | None, label: str, start, end, total: dict, rows: list[dict],
+                        rows_are: str = "ad_sets") -> dict:
+    return {"title": title, "platform": platform, "period": label, "start": str(start), "end": str(end),
+            "total": {k: total.get(k) for k in ("spend", "revenue", "roas", "purchases")},
+            "rows_are": rows_are, "rows": rows[:12]}
 
 
 def _speakable(summ: dict) -> dict:

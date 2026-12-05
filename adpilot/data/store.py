@@ -215,12 +215,50 @@ class PerformanceStore:
         else:
             raise ValueError(f"unknown DATA_BACKEND {settings.data_backend!r}; use 'sqlite' or 'bigquery'")
         self._settings = settings
+        # Rows of a platform that is switched off (Google Ads in the Meta-only demo) are left out of every answer.
+        self._platforms = {"meta"} | ({"google_ads"} if settings.google_ads_enabled else set())
         self._raw_bounds: tuple[date, date] | None = None
         self._raw_bounds_at = float("-inf")
+        # BigQuery only: the table is small and loaded once, so the whole of it is kept in memory for
+        # settings.bq_cache_s and each question is answered without a BigQuery round trip (about 1-1.5 s).
+        # After scripts/load_data.py runs again, a running instance serves the old table until the cache expires
+        # (BQ_CACHE_S, default 1 hour): redeploy, or set BQ_CACHE_S=0, to see a reload at once.
+        self._cache_s = settings.bq_cache_s if isinstance(self.source, BigQuerySource) else 0.0
+        self._rows: list[PerfRow] | None = None
+        self._rows_at = float("-inf")
+
+    def _select(self, start: date, end: date, platform: str | None, campaign_ids: list[str] | None) -> list[PerfRow]:
+        if self._cache_s <= 0:
+            return self.source.select_rows(start, end, platform, campaign_ids)
+        if self._rows is None or time.monotonic() - self._rows_at > self._cache_s:
+            bounds = self.source.select_bounds()
+            new_rows = [] if bounds is None else self.source.select_rows(bounds[0], bounds[1], None, None)
+            now = time.monotonic()
+            # bounds first, rows last: another thread that sees the new rows also sees their bounds
+            self._raw_bounds, self._raw_bounds_at = bounds, now
+            self._rows_at = now
+            self._rows = new_rows
+        lo, hi = start.isoformat(), end.isoformat()
+        ids = None if campaign_ids is None else {str(c) for c in campaign_ids}
+        return [dict(r) for r in self._rows  # type: ignore[misc]  (copies: the caller may move the dates)
+                if lo <= r["date"] <= hi and (platform is None or r["platform"] == platform)
+                and (ids is None or str(r["campaign_id"]) in ids)]
+
+    async def warm(self) -> None:
+        """Fill the BigQuery cache in the background at start-up, so the first question is fast too."""
+        if self._cache_s > 0:
+            try:
+                await asyncio.to_thread(self._select, date.min, date.min, None, None)
+            except Exception:  # noqa: BLE001  (best effort: the first question will try again)
+                self._rows = None
 
     _BOUNDS_TTL_S = 300.0  # the table changes only when scripts/load_data.py runs again
 
     def _bounds_cached(self) -> tuple[date, date] | None:
+        if self._cache_s > 0:  # bounds and rows come from the same read, so the shift always matches the rows
+            if self._rows is None or time.monotonic() - self._rows_at > self._cache_s:
+                self._select(date.min, date.min, None, None)
+            return self._raw_bounds
         if time.monotonic() - self._raw_bounds_at > self._BOUNDS_TTL_S:
             self._raw_bounds = self.source.select_bounds()
             self._raw_bounds_at = time.monotonic()
@@ -239,8 +277,8 @@ class PerformanceStore:
                         campaign_ids: list[str] | None) -> list[PerfRow]:
         shift, _ = self._shift()
         if not shift:
-            return self.source.select_rows(start, end, platform, campaign_ids)
-        rows = self.source.select_rows(start - shift, end - shift, platform, campaign_ids)
+            return self._select(start, end, platform, campaign_ids)
+        rows = self._select(start - shift, end - shift, platform, campaign_ids)
         for r in rows:
             r["date"] = (date.fromisoformat(r["date"]) + shift).isoformat()
         return rows
@@ -263,7 +301,10 @@ class PerformanceStore:
             raise ValueError(f"start {start} is after end {end}")
         if campaign_ids is not None and not campaign_ids:
             return []
-        return await asyncio.to_thread(self._select_shifted, start, end, platform, campaign_ids)
+        if platform is not None and platform not in self._platforms:
+            return []
+        rows = await asyncio.to_thread(self._select_shifted, start, end, platform, campaign_ids)
+        return [r for r in rows if r["platform"] in self._platforms]
 
     async def date_bounds(self) -> tuple[date, date] | None:
         """(first date, last date) with data, or None when the table is empty."""

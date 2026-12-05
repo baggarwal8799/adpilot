@@ -33,6 +33,9 @@ RATE_LIMIT_CODES = {4, 17, 32, 613} | set(range(80000, 80015))  # 80000-80014: b
 SERVER_CODES = {1, 2}
 # 613/1487632 is the hourly ad set budget-change cap: retrying within seconds cannot succeed.
 SLOW_RATE_LIMIT_SUBCODES = {1487632}
+# App, user and business-use-case limits are scores over minutes (the development tier blocks for minutes once
+# over): a retry within seconds cannot succeed and only adds to the score, so they are never retried.
+SLOW_RATE_LIMIT_CODES = {4, 17, 32} | set(range(80000, 80015))
 
 _OBJECT_ID = re.compile(r"\d{1,32}")
 
@@ -46,7 +49,7 @@ def classify(code: int | None, subcode: int | None, http_status: int, is_transie
     if code == 100 and subcode == 33:
         return "not_found", False
     if code in RATE_LIMIT_CODES:
-        return "rate_limit", subcode not in SLOW_RATE_LIMIT_SUBCODES
+        return "rate_limit", code not in SLOW_RATE_LIMIT_CODES and subcode not in SLOW_RATE_LIMIT_SUBCODES
     if code in SERVER_CODES or http_status >= 500:
         return "server", True
     if code == 100:

@@ -14,6 +14,8 @@ the object back instead of retrying blindly.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import re
 import time
 import uuid
@@ -24,6 +26,8 @@ from .approval import Approval, canonical, classify, normalize, takes_back
 from .audit import AuditLog, now_ist_iso
 from .config import Settings
 from .platforms.base import AdObject, AdPlatform, PlatformError
+
+log = logging.getLogger(__name__)
 
 Action = Literal["PAUSE", "ACTIVATE", "SET_BUDGET"]
 ProposalState = Literal["PENDING", "APPROVED", "DENIED", "EXPIRED", "SUPERSEDED", "EXECUTING", "DONE", "PARTIAL", "FAILED"]
@@ -160,6 +164,36 @@ class Proposal:
         return max(ts) if ts else None
 
 
+class DemoBaseline:
+    """Shared demo (DEMO_RESET_ON_CLOSE), one per app process: the state of each object before ANY session changed
+    it, and which sessions have changed it since. A session's close restores an object only when no other open
+    session has changed it too (deploy with one instance, so every session shares this record)."""
+
+    def __init__(self) -> None:
+        self.base: dict[tuple[str, str], tuple[str, int | None, str]] = {}
+        self.owners: dict[tuple[str, str], set[str]] = {}
+        # Held by every execute and every demo reset (after the session's own lock), so a reset never runs in the
+        # middle of another session's writes.
+        self.lock = asyncio.Lock()
+
+    def note_write(self, session_id: str, it: ProposalItem, cur: AdObject) -> None:
+        """Called just before a write, with the object as read fresh for the check before it."""
+        key = (it.platform, it.object_id)
+        self.base.setdefault(key, (cur.status, cur.daily_budget_minor, it.name))
+        self.owners.setdefault(key, set()).add(session_id)
+
+    def release(self, session_id: str) -> list[tuple[tuple[str, str], tuple[str, int | None, str]]]:
+        """Drop this session; return the objects (and their original state) that no open session still holds."""
+        due = []
+        for key, who in list(self.owners.items()):
+            if session_id in who:
+                who.discard(session_id)
+                if not who:
+                    del self.owners[key]
+                    due.append((key, self.base.pop(key)))
+        return due
+
+
 class ActionGate:
     def __init__(self, platforms: dict[str, AdPlatform], audit: AuditLog, settings: Settings, *,
                  session_id: str = "", actor: str = "", clock: Callable[[], float] = time.monotonic,
@@ -187,6 +221,7 @@ class ActionGate:
         self._exec_lock = asyncio.Lock()
         self._agent_recent: list[str] = []  # recent agent speech, for echo detection
         self._agent_partial = ""             # what the agent is saying right now
+        self.demo_baseline: DemoBaseline | None = None  # set by the server when DEMO_RESET_ON_CLOSE is on
 
     # ---------- helpers ----------
     def _platform(self, name: str) -> AdPlatform:
@@ -389,15 +424,16 @@ class ActionGate:
                     (a.verdict != "AFFIRM" and (self._is_long_echo(t) or self._is_phrase_echo(t, started_at))):
                 await self.audit.write("echo_ignored", session_id=self.session_id, proposal_id=p.id, text=text)
                 return None
-        if source == "voice" and a.verdict == "AFFIRM" and whole is text and _is_lone_yes(set(canonical(text).split())) \
-                and not (p.lone_yes_heard and p.lone_yes_reasked and started_at is not None
-                         and p.lone_yes_reasked_at is not None and started_at >= p.lone_yes_reasked_at):
-            # Speech recognition hears a murmured "hmm" as "haan" (measured: 2 of 4 runs). A lone one-syllable
-            # spoken "haan" is therefore confirmed once: AdPilot asks again, and a second yes counts.
+        if source == "voice" and a.verdict == "AFFIRM" and whole is text and _is_lone_yes(set(canonical(text).split())):
+            # Speech recognition hears a murmured "hmm" as "haan" (measured: 2 of 4 runs), and "mm-hmm" or a laugh
+            # ("ha ha") as "haan haan", again and again (5 Dec: two murmurs in a row approved a change). A spoken
+            # reply made only of such words therefore never approves: AdPilot asks for a short phrase instead
+            # ("haan, pause karo" / "yes, pause them"), which a murmur does not produce. Typing or the button still
+            # take a plain yes.
             p.lone_yes_heard, p.lone_yes_text, p.lone_yes_at, p.lone_yes_reasked = True, text, self.clock(), False
             p.lone_yes_reasked_at = None
             p.lone_yes_judged_at = self.clock()
-            a = Approval("AMBIGUOUS", 'a lone "haan" can be a misheard "hmm": ask once more, e.g. "Haan, kar do?"', text)
+            a = Approval("AMBIGUOUS", 'a lone "haan" can be a misheard "hmm": ask for a phrase, e.g. "haan, pause karo"', text)
         p.last_verdict = a.verdict
         if a.verdict == "AFFIRM":
             p.state = "APPROVED"
@@ -465,38 +501,67 @@ class ActionGate:
             if p.state != "APPROVED":
                 if p.lone_yes_heard and p.last_verdict == "AMBIGUOUS":
                     p.lone_yes_refused_at = self.clock()
-                    raise GateError('The buyer said only "haan", which speech recognition can confuse with "hmm". '
-                                    'Ask once more, in the language of the conversation: "Shall I pause them? Yes or '
-                                    'no?" in English, "Pause kar doon? Haan ya na?" only in Hindi or Hinglish.')
+                    raise GateError('The buyer said only "haan" (or "hmm", "sure"), which speech recognition also hears '
+                                    'for a murmur or a laugh, so it never approves on its own. Ask once more for a '
+                                    'short phrase, in the language of the conversation: "To confirm, say: yes, pause '
+                                    'them. Or say no." in English; "Confirm karne ke liye boliye: haan, pause karo. '
+                                    'Ya nahi." only in Hindi or Hinglish.')
                 raise GateError("The user has not clearly approved yet. Ask them to say yes or no.")
             p.state = "EXECUTING"
             await self._notify(p)
             await self.audit.write("execution_started", session_id=self.session_id, actor=self.actor, proposal_id=p.id,
                                    approval_text=p.approval_text, approval_source=p.approval_source)
+            async def run_item(it: ProposalItem) -> None:
+                try:
+                    await self._execute_item(it)
+                except Exception as e:  # not a PlatformError: bad response, closed loop... never leave EXECUTING
+                    it.result = "failed"
+                    it.detail = f"Unexpected error, outcome unknown: check this ad set ({type(e).__name__})."
+
+            # Shared demo: one app-wide lock, so another session's page closing (demo reset) never runs in the
+            # middle of these writes.
+            demo_lock = self.demo_baseline.lock if self.demo_baseline is not None else None
+            acquired = False
             try:
-                for it in p.items:
-                    try:
-                        await self._execute_item(it)
-                    except Exception as e:  # not a PlatformError: bad response, closed loop... never leave EXECUTING
-                        it.result = "failed"
-                        it.detail = f"Unexpected error, outcome unknown: check this ad set ({type(e).__name__})."
+                # The check before each write must see the account as it is NOW, not a shared read from a few seconds
+                # ago: someone may have paused, archived or re-budgeted an ad set in Ads Manager since the proposal. One
+                # fresh read of the whole account (a cached platform's refresh) serves every item's check.
+                try:
+                    if demo_lock is not None:  # inside: a cancel while waiting still settles the items below
+                        await demo_lock.acquire()
+                        acquired = True
+                    for name in {i.platform for i in p.items}:
+                        refresh = getattr(self.platforms.get(name), "refresh", None)
+                        if refresh is not None:
+                            with contextlib.suppress(Exception):  # each item's own read then reports the error
+                                await refresh()
+                    # Different ad sets are independent: change them at the same time (3 ad sets take one round of
+                    # read-write-read instead of three). The same ad set twice would race, so that case stays in order.
+                    if len({(i.platform, i.object_id) for i in p.items}) == len(p.items):
+                        await asyncio.gather(*(run_item(it) for it in p.items))
+                    else:
+                        for it in p.items:
+                            await run_item(it)
+                finally:
+                    for it in p.items:
+                        if not it.result:
+                            it.result, it.detail = "failed", "Not attempted: the run was interrupted."
+                    done = [i for i in p.items if i.result in ("done", "skipped_already")]
+                    handled = [i for i in p.items if i.result in ("done", "skipped_already", "skipped_changed")]
+                    if len(done) == len(p.items):
+                        p.state = "DONE"
+                    elif done or len(handled) == len(p.items):
+                        p.state = "PARTIAL"  # some items were deliberately left alone (changed by someone else)
+                    else:
+                        p.state = "FAILED"
+                    if any(i.result == "done" for i in p.items):
+                        self.last_done_id = p.id
+                    await self.audit.write("execution_finished", session_id=self.session_id, actor=self.actor,
+                                           proposal=p.public())
+                    await self._notify(p)
             finally:
-                for it in p.items:
-                    if not it.result:
-                        it.result, it.detail = "failed", "Not attempted: the run was interrupted."
-                done = [i for i in p.items if i.result in ("done", "skipped_already")]
-                handled = [i for i in p.items if i.result in ("done", "skipped_already", "skipped_changed")]
-                if len(done) == len(p.items):
-                    p.state = "DONE"
-                elif done or len(handled) == len(p.items):
-                    p.state = "PARTIAL"  # some items were deliberately left alone (changed by someone else)
-                else:
-                    p.state = "FAILED"
-                if any(i.result == "done" for i in p.items):
-                    self.last_done_id = p.id
-                await self.audit.write("execution_finished", session_id=self.session_id, actor=self.actor,
-                                       proposal=p.public())
-                await self._notify(p)
+                if acquired:
+                    demo_lock.release()
             return p
 
     async def _execute_item(self, it: ProposalItem) -> None:
@@ -525,6 +590,8 @@ class ActionGate:
                 return
             write = lambda: plat.set_daily_budget(it.object_id, it.new_daily_budget_minor)  # noqa: E731
             verify = lambda o: o.daily_budget_minor == it.new_daily_budget_minor  # noqa: E731
+        if self.demo_baseline is not None:  # the state just before the FIRST demo write to it, read fresh above
+            self.demo_baseline.note_write(self.session_id, it, cur)
         try:
             await write()
             it.acked_at = self.clock()
@@ -559,6 +626,42 @@ class ActionGate:
             v = dict(v)
             v["items"] = [ProposalItem(**i) for i in v.get("items", [])]
             self.proposals[k] = Proposal(**v)
+
+    # ---------- shared demo ----------
+    async def demo_restore(self) -> list[str]:
+        """DEMO_RESET_ON_CLOSE: this session's page closed. Every object whose last open changer this was goes back to
+        how it was before ANY demo session changed it (the app-wide DemoBaseline), so the next visitor of a shared
+        demo starts from the same state. Objects another open session also changed wait for that one to close.
+        Reads first and writes only what differs. Never raises."""
+        if self.demo_baseline is None:
+            return []
+        restored: list[str] = []
+        async with self._exec_lock, self.demo_baseline.lock:  # never during any session's writes
+            due = self.demo_baseline.release(self.session_id)
+            for name in {k[0] for k, _ in due}:  # compare with the account as it is now, not a shared older read
+                refresh = getattr(self.platforms.get(name), "refresh", None)
+                if refresh is not None:
+                    with contextlib.suppress(Exception):
+                        await refresh()
+            for (plat_name, oid), (status, budget, label) in due:
+                try:
+                    plat = self._platform(plat_name)
+                    cur = await plat.get_ad_set(oid)
+                    changed = False
+                    if status in ("ACTIVE", "PAUSED") and cur.status in ("ACTIVE", "PAUSED") and cur.status != status:
+                        await plat.set_status(oid, status)
+                        changed = True
+                    if budget is not None and cur.daily_budget_minor is not None and cur.daily_budget_minor != budget:
+                        await plat.set_daily_budget(oid, budget)
+                        changed = True
+                    if changed:
+                        restored.append(label)
+                except Exception as e:  # a demo reset must never break the close of a session
+                    log.warning("demo reset of %s failed: %s", oid, e)
+            if restored:
+                await self.audit.write("demo_reset", session_id=self.session_id, actor="demo reset (page closed)",
+                                       restored=restored)
+        return restored
 
     # ---------- undo ----------
     async def propose_undo(self) -> Proposal:

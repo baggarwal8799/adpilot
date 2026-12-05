@@ -195,9 +195,9 @@ PRESETS = [
     ("no_ads_management", "permission", 294, None, False),
     ("app_permission", "permission", 10, None, False),
     ("not_found", "not_found", 100, 33, False),
-    ("rate_limit_user", "rate_limit", 17, None, True),
+    ("rate_limit_user", "rate_limit", 17, None, False),  # score limits: a retry only adds to the score
     ("rate_limit_custom", "rate_limit", 613, 1487742, True),
-    ("ads_mgmt_buc", "rate_limit", 80004, 2446079, True),
+    ("ads_mgmt_buc", "rate_limit", 80004, 2446079, False),
     ("server_500", "server", 2, None, True),
     ("budget_change_limit", "rate_limit", 613, 1487632, False),
 ]
@@ -218,7 +218,7 @@ async def test_read_error_presets(env: Env, preset: str, kind: str, code: int, s
 
 
 async def test_transient_read_error_then_success(env: Env) -> None:
-    await add_faults(env.app, {"match": {"method": "GET"}, "times": 1, "response": "ads_mgmt_buc"})
+    await add_faults(env.app, {"match": {"method": "GET"}, "times": 1, "response": "rate_limit_custom"})
     assert (await env.client.get_ad_set(env.adset_id)).id == env.adset_id
     assert env.transport.count("GET") == 2 and env.sleep.calls == [0.5]
 
@@ -349,7 +349,7 @@ async def test_create_is_not_retried_after_server_error(env: Env) -> None:
 
 async def test_create_is_retried_after_rate_limit(env: Env) -> None:
     await add_faults(env.app, {"match": {"method": "POST", "path_regex": "/campaigns$"}, "times": 1,
-                               "response": "rate_limit_user"})
+                               "response": "rate_limit_custom"})
     campaign_id = await env.client.create_campaign(name="Twice", objective="OUTCOME_AWARENESS", status="PAUSED")
     assert campaign_id.isdigit() and env.transport.count("POST") == 2
     assert [c["name"] for c in await env.client.list_campaigns()].count("Twice") == 1

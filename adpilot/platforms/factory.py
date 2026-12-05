@@ -6,6 +6,7 @@ from adpilot.config import Settings
 from .base import AdPlatform
 from .google_ads import GoogleAdsClient
 from .meta import MetaClient
+from .snapshot import SnapshotPlatform
 
 
 def make_platforms(settings: Settings) -> dict[str, AdPlatform]:
@@ -13,4 +14,6 @@ def make_platforms(settings: Settings) -> dict[str, AdPlatform]:
     platforms: dict[str, AdPlatform] = {"meta": MetaClient(settings)}
     if settings.google_ads_enabled:
         platforms["google_ads"] = GoogleAdsClient(settings)
+    if settings.platform_read_cache_s > 0:  # one shared list read instead of a read per object (rate limits)
+        platforms = {k: SnapshotPlatform(v, ttl_s=settings.platform_read_cache_s) for k, v in platforms.items()}
     return platforms

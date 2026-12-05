@@ -436,3 +436,46 @@ async def test_reply_naming_another_action_or_count_does_not_approve(env):
     assert p.state == "PENDING"
     await say(gate, "Yes, pause all three")
     assert p.state == "APPROVED"
+
+
+async def test_different_ad_sets_change_at_the_same_time(env):
+    """3 ad sets are changed concurrently: one round of read-write-read, not three (yes->verified on Meta)."""
+    import asyncio
+    gate, meta, clock, audit = env
+    live = {"now": 0, "max": 0}
+    real_get, real_write = meta.get_ad_set, meta._write
+
+    async def slow(fn, *a, **k):
+        live["now"] += 1
+        live["max"] = max(live["max"], live["now"])
+        await asyncio.sleep(0.05)
+        live["now"] -= 1
+        return await fn(*a, **k)
+
+    meta.get_ad_set = lambda oid: slow(real_get, oid)
+    meta._write = lambda oid, **ch: slow(real_write, oid, **ch)
+    p = await gate.propose(specs("1", "2", "3"), "culprits")
+    clock.t += 5
+    await say(gate, "haan, kar do", started_at=clock.t)
+    p = await gate.execute(p.id)
+    assert p.state == "DONE" and [i.result for i in p.items] == ["done"] * 3
+    assert live["max"] == 3
+
+
+async def test_one_failure_does_not_stop_the_others_running_at_the_same_time(env):
+    gate, meta, clock, audit = env
+    real_write = meta._write
+
+    async def write(oid, **ch):
+        if oid == "2":
+            raise RuntimeError("boom")
+        return await real_write(oid, **ch)
+
+    meta._write = write
+    p = await gate.propose(specs("1", "2", "3"), "culprits")
+    clock.t += 5
+    await say(gate, "haan, kar do", started_at=clock.t)
+    p = await gate.execute(p.id)
+    assert [i.result for i in p.items] == ["done", "failed", "done"]
+    assert p.state == "FAILED" or p.state == "PARTIAL"
+    assert meta.objects["1"].status == "PAUSED" and meta.objects["3"].status == "PAUSED"

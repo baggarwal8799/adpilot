@@ -156,7 +156,8 @@ class FakeBigQueryClient:
 
 def _bq_settings(**kw) -> Settings:
     return Settings(data_backend="bigquery", gcp_project=kw.get("project", "demo-proj"),
-                    bq_dataset=kw.get("dataset", "adpilot"), bq_table="ad_performance_daily", roll_dates=kw.get("roll", False))
+                    bq_dataset=kw.get("dataset", "adpilot"), bq_table="ad_performance_daily", roll_dates=kw.get("roll", False),
+                    bq_cache_s=kw.get("cache", 0.0))
 
 
 def _params(job_config: bigquery.QueryJobConfig) -> dict:
@@ -414,3 +415,44 @@ def test_load_data_never_edits_the_real_env_under_tests_or_keep_as_of(monkeypatc
     monkeypatch.setenv("KEEP_AS_OF", "1")
     assert mod.main(["--out-dir", str(tmp_path), "--days", "3"]) == 0
     assert called == [] and seen[-1] == date(2026, 12, 4)
+
+
+async def test_bigquery_cache_reads_the_table_once_and_filters_in_memory(rows):
+    class Client(FakeBigQueryClient):
+        def query(self, sql, job_config=None, timeout=None):
+            self.rows = ([{"min_date": AS_OF - timedelta(days=DEFAULT_DAYS), "max_date": YESTERDAY}]
+                         if "MIN(date)" in sql else [dict(r, date=date.fromisoformat(r["date"])) for r in rows])
+            return super().query(sql, job_config=job_config, timeout=timeout)
+
+    client = Client([])
+    s = dataclasses.replace(_bq_settings(cache=3600.0, roll=True), as_of=AS_OF.isoformat())
+    store = PerformanceStore(s, bigquery_client=client)
+    await store.warm()
+    n = len(client.calls)
+    assert n == 2  # bounds + the whole table, once
+    got = await store.fetch_rows(YESTERDAY, YESTERDAY, platform="meta")
+    want = [r for r in rows if r["date"] == YESTERDAY.isoformat() and r["platform"] == "meta"]
+    assert sorted(got, key=_key) == sorted(want, key=_key)
+    camp = want[0]["campaign_id"]
+    got = await store.fetch_rows(AS_OF - timedelta(days=7), YESTERDAY, campaign_ids=[camp])
+    assert got and all(r["campaign_id"] == camp for r in got)
+    assert len(client.calls) == n  # answered from memory
+    # rolling a later day moves dates on copies only: the cache keeps the stored dates
+    later = PerformanceStore(dataclasses.replace(s, as_of=(AS_OF + timedelta(days=3)).isoformat()), bigquery_client=client)
+    await later.warm()
+    a = await later.fetch_rows(AS_OF + timedelta(days=2), AS_OF + timedelta(days=2))
+    b = await later.fetch_rows(AS_OF + timedelta(days=2), AS_OF + timedelta(days=2))
+    assert a == b and a and {r["date"] for r in a} == {(AS_OF + timedelta(days=2)).isoformat()}
+
+
+async def test_bigquery_cache_warm_failure_is_harmless(rows):
+    class Broken(FakeBigQueryClient):
+        def query(self, *a, **k):
+            raise RuntimeError("bq down")
+    store = PerformanceStore(_bq_settings(cache=3600.0), bigquery_client=Broken([]))
+    await store.warm()  # no exception
+    assert store._rows is None
+
+
+async def test_sqlite_never_uses_the_cache(store):
+    assert store._cache_s == 0.0

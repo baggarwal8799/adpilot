@@ -116,6 +116,9 @@ class VoiceSession:
         self.resume_handle: str | None = None
         self.pending_audio = bytearray()
         self._user_buf: list[str] = []
+        # The last spoken utterance shown as final, and any part of a re-send of it seen so far (see _is_resend).
+        self._last_user_final: tuple[str, float] | None = None
+        self._resend_buf = ""
         self._user_started: float | None = None
         self._agent_buf: list[str] = []
         # When the browser finishes playing the agent audio sent so far. Mirrors web/player.js: each chunk is queued
@@ -217,7 +220,11 @@ class VoiceSession:
                 self._late_usage = True  # the spoken confirmation after the action: re-send the final report
         sc = msg.server_content
         if sc:
-            if sc.input_transcription and sc.input_transcription.text:
+            if (sc.input_transcription and sc.input_transcription.text and not self._user_buf
+                    and self._is_resend(sc.input_transcription.text)):
+                if sc.input_transcription.finished:  # the re-send ended (perhaps shorter): nothing is held back
+                    self._last_user_final, self._resend_buf = None, ""
+            elif sc.input_transcription and sc.input_transcription.text:
                 if self._user_started is None:
                     self._user_started = self.clock()
                 self._last_input_chunk = self.clock()
@@ -271,6 +278,30 @@ class VoiceSession:
         return msg.go_away is not None
 
     # ------------------------------------------------------------------ transcripts
+    RESEND_WINDOW_S = 15.0
+
+    def _is_resend(self, chunk: str) -> bool:
+        """True while the transcription is repeating, word for word, the utterance just finalised although the mic
+        heard no new speech since. Seen live (5 Dec): the buyer's sentence was finalised early because the model
+        called a tool, then the same sentence arrived again after the tool, and showed (and was judged) twice."""
+        def norm(x: str) -> str:
+            return " ".join(x.lower().split())
+        last = self._last_user_final
+        if last is None or self.vad.utterance_start is not None or self.clock() - last[1] > self.RESEND_WINDOW_S:
+            # New speech (the mic heard it before its words arrive): a part re-send held back so far is dropped.
+            self._last_user_final, self._resend_buf = None, ""
+            return False
+        cand = norm(self._resend_buf + chunk)
+        if cand and norm(last[0]).startswith(cand):
+            self._resend_buf += chunk
+            if cand == norm(last[0]):
+                self._last_user_final, self._resend_buf = None, ""
+            return True
+        if self._resend_buf:
+            self._user_buf.insert(0, self._resend_buf)
+            self._resend_buf = ""
+        return False
+
     async def _finalize_user(self, source: str = "voice") -> None:
         if not self._user_buf:
             return
@@ -288,6 +319,8 @@ class VoiceSession:
         self._user_buf, self._user_started = [], None
         if not text:
             return
+        self._last_user_final = (text, self.clock()) if source == "voice" else None
+        self._resend_buf = ""
         await self.send_json({"type": "transcript", "role": "user", "text": text, "final": True})
         await self._on_user_utterance(text, source=source, started_at=started, verified_start=verified or source != "voice")
 
@@ -432,6 +465,9 @@ class VoiceSession:
             self.cycle.mark("diagnosis_done")
         await self.send_json({"type": "findings", "findings": findings_for_ui(findings)})
         await self.send_metrics_snapshot()
+
+    async def on_performance(self, perf: dict) -> None:
+        await self.send_json({"type": "performance", "performance": perf})
 
     async def on_executed(self, proposal: dict, acked_at: float | None, verified_at: float | None) -> None:
         if self.cycle:

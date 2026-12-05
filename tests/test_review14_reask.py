@@ -69,8 +69,10 @@ async def test_A_normal_reask_flow(mk, monkeypatch):
     await sess._on_message(msg(turn_complete=True))
     await quiet(sess, clock, 11.3, 14.5)
     await lone_haan(sess, clock, 14.5)
+    assert p.state == "PENDING", p.state  # a lone haan never approves by voice, even after the re-ask
+    await lone_haan(sess, clock, 15.5, " Haan, pause karo.")
     assert p.state == "APPROVED", p.state
-    await execute(sess, clock, p, 15.5)
+    await execute(sess, clock, p, 16.5)
     show("A final", sess, p)
     assert p.state == "DONE"
 
@@ -94,7 +96,9 @@ async def test_B_model_reasks_without_execute(mk, monkeypatch):
     await sess._on_message(msg(turn_complete=True))
     await quiet(sess, clock, 15.8, 19.0)
     await lone_haan(sess, clock, 19.0)
-    await execute(sess, clock, p, 20.0)
+    assert p.state == "PENDING"  # still only "haan"
+    await lone_haan(sess, clock, 20.0, " Haan ji, pause kar do.")
+    await execute(sess, clock, p, 21.0)
     show("B final", sess, p)
     assert p.state == "DONE"
 

@@ -549,8 +549,8 @@ async def test_reject_click_after_the_change_ran_does_not_claim_nothing_changed(
     assert "Nothing was changed" not in last and "already" in last
 
 
-async def test_lone_spoken_haan_is_confirmed_once_then_counts(mk):
-    """'Hmm' is transcribed as 'Haan.' in 2 of 4 runs: a lone spoken haan only counts the second time."""
+async def test_lone_spoken_haan_never_approves_a_phrase_after_the_reask_does(mk):
+    """'Hmm' is transcribed as 'Haan.' in 2 of 4 runs, again and again: a lone spoken haan never approves."""
     sess, gate, clock, p = await asked(mk)
     await quiet(sess, clock, 3.5, 9.0)
     await speak(sess, clock, 9.0, 9.3)
@@ -568,6 +568,12 @@ async def test_lone_spoken_haan_is_confirmed_once_then_counts(mk):
     clock.t = 16.4
     await sess._on_message(heard(" Haan."))
     await quiet(sess, clock, 16.4, 18.0)
+    await sess._finalize_user()
+    assert p.state == "PENDING"
+    await speak(sess, clock, 19.0, 19.8)
+    clock.t = 19.9
+    await sess._on_message(heard(" Haan, pause karo."))
+    await quiet(sess, clock, 19.9, 21.5)
     await sess._finalize_user()
     assert p.state == "APPROVED"
 
@@ -673,3 +679,91 @@ async def test_review26_all_great_after_a_spoken_yes_takes_it_back(mk, first, se
     await sess._on_message(heard(second))
     await sess._finalize_user()
     assert p.state != "APPROVED"
+
+
+def user_finals(sent):
+    return [m["text"] for m in sent if m.get("type") == "transcript" and m.get("role") == "user" and m.get("final")]
+
+
+async def test_same_sentence_sent_again_after_a_tool_is_shown_once(mk):
+    """Seen live 5 Dec: the sentence was finalised when the model called a tool, then arrived again, word for word,
+    with no new speech on the mic: it showed twice in the conversation."""
+    sess, gate, clock, sent = mk()
+    await quiet(sess, clock, -1.0, 0.0)
+    await speak(sess, clock, 0.0, 1.5)
+    await quiet(sess, clock, 1.5, 2.0)
+    clock.t = 1.8
+    await sess._on_message(heard("Haan, top wale ka status"))
+    await sess._on_message(heard(" kya hai?"))
+    clock.t = 2.0
+    await sess._on_message(tool_call("get_ad_set_status", {}))
+    await drain(sess)
+    await quiet(sess, clock, 2.0, 3.0)
+    clock.t = 3.0
+    await sess._on_message(heard("Haan, top wale"))  # the re-send, in pieces
+    await sess._on_message(heard(" ka status kya hai?"))
+    await sess._on_message(msg(turn_complete=True))
+    assert user_finals(sent) == ["Haan, top wale ka status kya hai?"]
+
+
+async def test_resend_in_one_piece_marked_finished_is_dropped(mk):
+    sess, gate, clock, sent = mk()
+    await quiet(sess, clock, -1.0, 0.0)
+    await speak(sess, clock, 0.0, 1.0)
+    await quiet(sess, clock, 1.0, 1.5)
+    clock.t = 1.4
+    await sess._on_message(heard("Which campaign is best?"))
+    await sess._on_message(tool_call("list_campaigns", {}))
+    await drain(sess)
+    await quiet(sess, clock, 1.5, 2.5)
+    await sess._on_message(msg(input_transcription=types.Transcription(text="Which campaign is best?", finished=True)))
+    await sess._on_message(msg(turn_complete=True))
+    assert user_finals(sent) == ["Which campaign is best?"]
+
+
+async def test_saying_the_same_words_again_is_new_speech_and_is_shown(mk):
+    """A real repeat: the mic hears it, so it is never dropped."""
+    sess, gate, clock, sent = mk()
+    await quiet(sess, clock, -1.0, 0.0)
+    await speak(sess, clock, 0.0, 0.6)
+    await quiet(sess, clock, 0.6, 1.2)
+    clock.t = 1.0
+    await sess._on_message(heard("Yes."))
+    await sess._on_message(msg(turn_complete=True))
+    await speak(sess, clock, 2.0, 2.6)
+    await quiet(sess, clock, 2.6, 3.2)
+    clock.t = 3.0
+    await sess._on_message(heard("Yes."))
+    await sess._on_message(msg(turn_complete=True))
+    assert user_finals(sent) == ["Yes.", "Yes."]
+
+
+async def test_words_that_only_start_like_the_last_sentence_are_kept(mk):
+    """No new speech measured (too quiet), and the words go on differently: nothing is lost."""
+    sess, gate, clock, sent = mk()
+    await quiet(sess, clock, -1.0, 0.0)
+    await speak(sess, clock, 0.0, 1.0)
+    await quiet(sess, clock, 1.0, 1.5)
+    clock.t = 1.2
+    await sess._on_message(heard("Pause the women ad set."))
+    await sess._on_message(msg(turn_complete=True))
+    await quiet(sess, clock, 1.5, 2.5)
+    clock.t = 2.5
+    await sess._on_message(heard("Pause the"))
+    await sess._on_message(heard(" men ad set too."))
+    await sess._on_message(msg(turn_complete=True))
+    assert user_finals(sent) == ["Pause the women ad set.", "Pause the men ad set too."]
+
+
+async def test_resend_window_expires(mk):
+    sess, gate, clock, sent = mk()
+    await quiet(sess, clock, -1.0, 0.0)
+    await speak(sess, clock, 0.0, 0.6)
+    await quiet(sess, clock, 0.6, 1.2)
+    clock.t = 1.0
+    await sess._on_message(heard("Hello."))
+    await sess._on_message(msg(turn_complete=True))
+    clock.t = 1.0 + sess.RESEND_WINDOW_S + 1
+    await sess._on_message(heard("Hello."))
+    await sess._on_message(msg(turn_complete=True))
+    assert user_finals(sent) == ["Hello.", "Hello."]

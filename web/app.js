@@ -237,10 +237,27 @@ function linkKey() {
   return new URLSearchParams(location.search).get('key');
 }
 
+/** A random id for this page load: after a dropped connection the server carries on the same Gemini
+ * conversation. A reload makes a new id, so a reload always starts fresh. */
+let pageSid = '';
+function tabId() {
+  try {
+    pageSid ||= [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    pageSid = '';
+  }
+  return pageSid;
+}
+
 function wsUrl() {
   // optional demo passcode: open the app as /?key=XXXX and it is passed on to the voice socket
   const key = linkKey();
-  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${key ? `?key=${encodeURIComponent(key)}` : ''}`;
+  const q = new URLSearchParams();
+  if (key) q.set('key', key);
+  const sid = tabId();
+  if (sid) q.set('sid', sid);
+  const qs = q.toString();
+  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${qs ? `?${qs}` : ''}`;
 }
 
 function connect() {
@@ -299,7 +316,7 @@ function onSessionStart() {
   hideBanner();
   if (conn.sessions > 1) {
     closeOldProposal('restarted');
-    addSysline('Reconnected with a new session. AdPilot does not remember the earlier conversation, so ask again.');
+    conn.newSessionNote = true; // worded when Gemini connects: did the conversation carry on?
   }
 }
 
@@ -378,6 +395,7 @@ const handlers = {
   tool: onTool,
   tool_cancelled: () => stopPendingTools('Cancelled'),
   findings: (m) => renderFindings(m.findings),
+  performance: (m) => renderPerformance(m.performance),
   proposal: (m) => { setProposal(m.proposal); refreshAuditSoon(); },
   approval: onApproval,
   metrics: (m) => addReport(m.report, Boolean(m.partial)),
@@ -418,13 +436,20 @@ function applyConfig(c) {
     ? 'Pause and resume go to a Meta sandbox ad account, never to live ads.'
     : meta.includes('mock') ? 'Pause and resume go to a local copy of the Meta API, never to live ads.'
       : 'Pause and resume never touch live ads.';
+  $('data-note-reset').hidden = !cfg.demo_reset_on_close;
 }
 
 function onStatus(m) {
   if (m.model) applyConfig({ model: m.model });
   if (m.state === 'connected') {
     setConn('connected', 'Connected');
-    if (m.resumed) addSysline('Reconnected to Gemini. The conversation carried on where it was.');
+    if (conn.newSessionNote) {
+      conn.newSessionNote = false;
+      addSysline(m.resumed
+        ? `Reconnected. AdPilot remembers the conversation.${conn.closedWaiting ? ' A change that was waiting for your yes was closed: ask for it again.' : ''}`
+        : 'Reconnected with a new session. AdPilot does not remember the earlier conversation, so ask again.');
+      conn.closedWaiting = false;
+    } else if (m.resumed) addSysline('Reconnected to Gemini. The conversation carried on where it was.');
   } else if (m.state === 'reconnecting') {
     setConn('reconnecting', 'Reconnecting to Gemini', m.error);
   }
@@ -728,6 +753,42 @@ function renderFindings(f) {
   pulse(card, [{ opacity: 0.55 }, { opacity: 1 }], 400);
 }
 
+/** Numbers AdPilot read out (a campaign's ad sets, or the whole account by campaign), shown in the Diagnosis card. */
+function renderPerformance(pf) {
+  if (!pf || typeof pf !== 'object') return;
+  const body = $('findings-body');
+  body.replaceChildren();
+  const range = pf.start && pf.end
+    ? (pf.start === pf.end ? fmtDay(pf.start) : `${fmtDay(pf.start).replace(/ \d{4}$/, '')} – ${fmtDay(pf.end)}`) : '';
+  $('findings-day').textContent = range;
+  body.append(h('div', { class: 'f-title' }, h('h3', { class: 'f-campaign' }, String(pf.title ?? 'Performance')),
+    pf.platform ? platformBadge(pf.platform) : null));
+  const t = pf.total || {};
+  body.append(h('div', { class: 'f-figures' },
+    h('div', { class: 'fig-k' }, 'Spend'), h('div', { class: 'fig-k' }, 'Revenue'), h('div', { class: 'fig-k' }, 'ROAS'),
+    h('div', { class: 'fig-v' }, fmtInr(t.spend)), h('div', { class: 'fig-v' }, fmtInr(t.revenue)),
+    h('div', { class: 'fig-v' }, fmtRoas(t.roas))));
+  const rows = Array.isArray(pf.rows) ? pf.rows.filter((r) => r && typeof r === 'object') : [];
+  if (rows.length) {
+    const campaigns = pf.rows_are === 'campaigns';
+    const noun = campaigns ? 'Campaign' : rows.every((r) => r.platform === 'google_ads') ? 'Ad group' : 'Ad set';
+    const head = h('tr', {}, h('th', { scope: 'col' }, noun), h('th', { scope: 'col' }, 'Spend'),
+      h('th', { scope: 'col', class: 'col-optional' }, 'Revenue'), h('th', { scope: 'col', class: 'roas' }, 'ROAS'),
+      h('th', { scope: 'col', class: 'col-optional' }, 'Purchases'));
+    const trs = rows.map((r) => h('tr', { class: 'row-stable' },
+      h('td', { class: 'cell-name', title: String(r.name ?? '') },
+        h('span', { class: 'row-title' }, campaigns ? String(r.name ?? '') : shortName(String(r.name ?? ''))),
+        campaigns && r.platform ? h('span', { class: 'row-sub' }, PLATFORM_NAMES[r.platform] ?? r.platform) : null),
+      h('td', {}, fmtInr(r.spend)), h('td', { class: 'col-optional' }, fmtInr(r.revenue)),
+      h('td', {}, fmtRoas(r.roas)), h('td', { class: 'col-optional' }, num(r.purchases) === undefined ? '–' : String(r.purchases))));
+    body.append(h('table', { class: 'table' },
+      h('caption', { class: 'sr-only' }, `${noun}s for ${range || String(pf.period ?? '')}, highest spend first.`),
+      h('thead', {}, head), h('tbody', {}, trs)));
+  }
+  body.append(h('p', { class: 'f-note' }, `${String(pf.period ?? '')}. Simulated demo data.`));
+  pulse($('findings'), [{ opacity: 0.55 }, { opacity: 1 }], 400);
+}
+
 function causeLine(f, causes) {
   const creatives = new Set(causes.map((r) => r.creative).filter(Boolean));
   const shared = pick(f, 'shared_creative', 'cause_creative') ?? (creatives.size === 1 ? [...creatives][0] : undefined);
@@ -864,6 +925,7 @@ function setProposal(p) {
   if (!p || typeof p !== 'object' || !p.id) return;
   const isNew = state.proposal?.id !== p.id;
   if (isNew) {
+    conn.closedWaiting = false; // only a change closed since the last proposal is worth a reconnect note
     state.hint = null;
     clearTimeout(state.hintTimer);
   }
@@ -969,7 +1031,8 @@ function tickCountdown() {
 
 function sayLine() {
   const q = (t) => h('q', {}, t);
-  return h('p', { class: 'say' }, 'Say ', q('yes'), ' / ', q('haan'), ' to approve · ', q('no'), ' / ', q('nahi'), ' to cancel');
+  // A lone spoken "haan" never approves (speech recognition hears "hmm" as "haan"), so show a full phrase.
+  return h('p', { class: 'say' }, 'Say ', q('yes, go ahead'), ' / ', q('haan, kar do'), ' to approve · ', q('no'), ' / ', q('nahi'), ' to cancel');
 }
 
 function decide(approve) {
@@ -1009,6 +1072,7 @@ function closeOldProposal(kind) {
   if (!['PENDING', 'APPROVED', 'EXECUTING'].includes(ds)) return; // finished cards keep their outcome
   const unsure = ds !== 'PENDING' || Date.now() - state.answerSentAt < ANSWER_SETTLE_MS;
   state.proposal = { ...p, state: 'CLOSED', closedHow: kind, closedUnsure: unsure };
+  if (!unsure) conn.closedWaiting = true; // a reconnect note says a waiting change was closed (not one already running)
   state.clickPending = false;
   state.hint = null;
   renderApproval();

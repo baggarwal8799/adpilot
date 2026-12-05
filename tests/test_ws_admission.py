@@ -3,6 +3,7 @@
 No lifespan runs here (TestClient is not entered), so a refused socket must be turned away before any session,
 platform or Gemini code is touched.
 """
+import json
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -46,3 +47,115 @@ def test_admission_rules(monkeypatch):
     assert server._ws_allowed(FakeWs(origin="http://127.0.0.1:8080", key="nope")) == "passcode"
     monkeypatch.delenv("DEMO_PASSCODE")
     assert server._ws_allowed(FakeWs(origin="http://127.0.0.1:8080")) is None
+
+
+def test_reconnect_with_the_same_tab_id_carries_on_the_gemini_conversation(monkeypatch, tmp_path):
+    """A dropped browser socket that comes back with the same tab id resumes the same Gemini session (its handle);
+    another tab id, a bad id or an old handle starts fresh."""
+    import asyncio
+    from adpilot.audit import AuditLog
+    from adpilot.config import Settings
+
+    monkeypatch.delenv("DEMO_PASSCODE", raising=False)
+    monkeypatch.setenv("AUDIT_PATH", str(tmp_path / "a.jsonl"))
+    monkeypatch.setenv("AUDIT_BACKEND", "jsonl")
+    started_with = []
+
+    class FakeSession:
+        n = 0
+
+        def __init__(self, s, tools, gate, send_json, send_bytes):
+            FakeSession.n += 1
+            self.id = f"s{FakeSession.n}"
+            self.resume_handle = None
+
+        async def run(self):
+            started_with.append(self.resume_handle)
+            self.resume_handle = f"handle-of-{self.id}"
+            await asyncio.sleep(3600)
+
+        async def watch_expiry(self):
+            await asyncio.sleep(3600)
+
+        async def on_client_json(self, data):
+            pass
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(server, "VoiceSession", FakeSession)
+    s = Settings()
+    st = server.app.state
+    for k, v in {"settings": s, "platforms": {}, "audit": AuditLog(s), "catalog": {"meta": {"campaigns": []}},
+                 "store": None, "sessions": {}, "resume_handles": {}}.items():
+        monkeypatch.setattr(st, k, v, raising=False)  # put back afterwards: other tests see the app as it was
+    client = TestClient(server.app)
+    sid = "a" * 32
+
+    def visit(q):
+        with client.websocket_connect(f"/ws{q}") as ws:
+            ws.receive_text()  # config
+            for _ in range(50):
+                if len(started_with) == FakeSession.n:
+                    break
+                import time; time.sleep(0.02)
+
+    visit(f"?sid={sid}")
+    visit(f"?sid={sid}")                     # same tab: carries on s1's conversation
+    visit(f"?sid={'b' * 32}")                # another tab: fresh
+    visit("?sid=short")                      # not a valid id: fresh, and nothing kept
+    st.resume_handles[sid] = ("old", -1e9)   # too old: fresh
+    visit(f"?sid={sid}")
+    assert started_with == [None, "handle-of-s1", None, None, None]
+    assert "short" not in st.resume_handles
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_closing_the_page_puts_back_its_changes_only_in_demo_reset_mode(monkeypatch, tmp_path, on):
+    import asyncio
+    from adpilot.audit import AuditLog
+    from adpilot.config import Settings
+    from adpilot.gate import ItemSpec
+    from tests.fakes import FakePlatform, adset, say
+
+    monkeypatch.delenv("DEMO_PASSCODE", raising=False)
+    monkeypatch.setenv("AUDIT_PATH", str(tmp_path / "a.jsonl"))
+    monkeypatch.setenv("AUDIT_BACKEND", "jsonl")
+    monkeypatch.setenv("DEMO_RESET_ON_CLOSE", "true" if on else "false")
+    meta = FakePlatform("meta", [adset("1", "WS | Women")])
+
+    class FakeSession:
+        def __init__(self, s, tools, gate, send_json, send_bytes):
+            self.id, self.gate, self.resume_handle = "s1", gate, None
+
+        async def run(self):  # the buyer asks, says yes, and the change is made
+            p = await self.gate.propose([ItemSpec("meta", "1", "PAUSE")], "x")
+            await say(self.gate, "haan, kar do", started_at=self.gate.clock() + 1)
+            await self.gate.execute(p.id)
+            await asyncio.sleep(3600)
+
+        async def watch_expiry(self):
+            await asyncio.sleep(3600)
+
+        async def on_client_json(self, data):
+            pass
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(server, "VoiceSession", FakeSession)
+    s = Settings()
+    st = server.app.state
+    from adpilot.gate import DemoBaseline
+    for k, v in {"settings": s, "platforms": {"meta": meta}, "audit": AuditLog(s), "catalog": {"meta": {"campaigns": []}},
+                 "store": None, "sessions": {}, "resume_handles": {}, "demo_baseline": DemoBaseline()}.items():
+        monkeypatch.setattr(st, k, v, raising=False)
+    with TestClient(server.app).websocket_connect("/ws") as ws:
+        cfg = json.loads(ws.receive_text())
+        assert cfg["demo_reset_on_close"] is on
+        for _ in range(100):
+            if meta.objects["1"].status == "PAUSED":
+                break
+            import time; time.sleep(0.02)
+        assert meta.objects["1"].status == "PAUSED"
+    assert meta.objects["1"].status == ("ACTIVE" if on else "PAUSED")

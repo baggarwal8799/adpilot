@@ -259,8 +259,9 @@ def test_fuller_yes_is_not_a_lone_haan(text):
 
 
 @pytest.mark.parametrize("said", [" Haaaan.", " Haann!", " HAAN!!!"])
-async def test_stretched_lone_spoken_haan_is_confirmed_once_then_counts(mk, said):
-    """A stretched 'Haaaan.' is the same one syllable a murmured 'hmm' is misheard as: held once, like 'Haan.'."""
+async def test_stretched_lone_spoken_haan_never_approves_a_phrase_does(mk, said):
+    """A stretched 'Haaaan.' is the same one syllable a murmured 'hmm' is misheard as: it never approves by voice,
+    not even the second time (5 Dec: "mm-hmm" then "ha ha" were both heard as "Haan haan"). A phrase does."""
     sess, gate, clock, p = await asked(mk)
     await quiet(sess, clock, 3.5, 9.0)
     await speak(sess, clock, 9.0, 9.3)
@@ -278,6 +279,12 @@ async def test_stretched_lone_spoken_haan_is_confirmed_once_then_counts(mk, said
     clock.t = 16.4
     await sess._on_message(heard(said))
     await quiet(sess, clock, 16.4, 18.0)
+    await sess._finalize_user()
+    assert p.state == "PENDING"
+    await speak(sess, clock, 20.0, 20.6)
+    clock.t = 20.7
+    await sess._on_message(heard(" Haan, pause karo."))
+    await quiet(sess, clock, 20.7, 22.0)
     await sess._finalize_user()
     assert p.state == "APPROVED"
 

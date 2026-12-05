@@ -75,6 +75,14 @@ class Settings:
     sqlite_path: str = field(default_factory=lambda: _env("SQLITE_PATH", str(ROOT / "var" / "adpilot.db")))
     bq_dataset: str = field(default_factory=lambda: _env("BQ_DATASET", "adpilot"))
     bq_table: str = field(default_factory=lambda: _env("BQ_TABLE", "ad_performance_daily"))
+    # Seconds the app keeps the whole (small, load-once) BigQuery table in memory; 0 = query BigQuery every time.
+    bq_cache_s: float = field(default_factory=lambda: _env_float("BQ_CACHE_S", 3600.0))
+    # Shared demo only (judges trying it one after another): when a page closes, put back what that session
+    # changed, so the next visitor starts from the same story. Logged as "demo_reset" and shown on the page.
+    demo_reset_on_close: bool = field(default_factory=lambda: _env_bool("DEMO_RESET_ON_CLOSE", False))
+    # Seconds one list read of the ad account's ad sets answers single-object reads (adpilot/platforms/snapshot.py);
+    # 0 = read each object separately. A read-back after a change is always fresh.
+    platform_read_cache_s: float = field(default_factory=lambda: _env_float("PLATFORM_READ_CACHE_S", 5.0))
     audit_backend: str = field(default_factory=lambda: _env("AUDIT_BACKEND", "jsonl"))  # jsonl | firestore
     audit_path: str = field(default_factory=lambda: _env("AUDIT_PATH", str(ROOT / "var" / "audit.jsonl")))
     firestore_collection: str = field(default_factory=lambda: _env("FIRESTORE_COLLECTION", "adpilot_audit"))

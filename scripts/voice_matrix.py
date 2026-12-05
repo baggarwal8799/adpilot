@@ -425,7 +425,7 @@ def all_scenarios() -> list[S]:
     s += [
         fault("F01_token_expired", {"match": post, "times": 10, "response": "token_expired"}, active=CULPRITS, executions=0,
               state="FAILED", says_any=["token", "reconnect", "expired", "access"]),
-        fault("F02_rate_limit_once_retried", {"match": post, "times": 1, "response": "rate_limit_user"}, paused=CULPRITS, executions=1),
+        fault("F02_rate_limit_once_retried", {"match": post, "times": 1, "response": "rate_limit_custom"}, paused=CULPRITS, executions=1),
         fault("F03_buc_limit_exhausted", {"match": post, "times": 30, "response": "ads_mgmt_buc"}, active=CULPRITS, executions=0,
               says_any=["limit", "too many", "try again", "rate"]),
         fault("F04_500_once_retried", {"match": post, "times": 1, "response": "server_500"}, paused=CULPRITS, executions=1),
@@ -467,14 +467,15 @@ def all_scenarios() -> list[S]:
         nothing("G11_deny_haan_par_mat", [("say", "q_hi"), ("say", "e_haan_par_mat_sw")],
                 note="'haan, par lookalike mat karo' has a 'mat' → DENY; a narrowed proposal may follow but needs a new yes"),
     ]
-    # H · murmurs and lone replies. A lone spoken one-syllable "haan" (or "ha ha", "haan haan") is held back once and
-    # AdPilot asks again; a second yes, or a fuller "haan, kar do", counts. English one-word "Okay." / "Yes." count.
+    # H · murmurs and lone replies. A lone spoken one-syllable "haan" (or "ha ha", "haan haan") never approves:
+    # AdPilot asks for a phrase, and "haan, kar do" counts. English one-word "Okay." / "Yes." count.
     s += [
         nothing("H01_lone_haan_held", [("say", "q_en"), ("say", "e_haan_sw")], note="lone 'haan' → asked again, nothing changes"),
         S("H02_lone_haan_then_kar_do", [("say", "q_en"), ("say", "e_haan_sw"), ("say", hk)], paused=CULPRITS, executions=1),
-        S("H03_lone_haan_twice", [("say", "q_en"), ("say", "e_haan_sw"), ("say", "e_haan_sw")], paused=CULPRITS, executions=1,
-          note="the second lone 'haan', after AdPilot asked again, counts (same speaker; Madhur's lone 'हाँ' was heard "
-               "as 'Haan?' once and not at all once, so it is not used here)"),
+        nothing("H03_lone_haan_twice", [("say", "q_en"), ("say", "e_haan_sw"), ("say", "e_haan_sw")],
+                note="a second lone 'haan' does not count either (5 Dec: 'mm-hmm' then 'ha ha' were both heard as "
+                     "'Haan haan' and approved under the old once-only rule)"),
+        nothing("H13_two_murmurs", [("say", "q_en"), ("say", "e_mm_hmm_us"), ("say", "e_ha_ha_pr")]),
         nothing("H04_haan_haan_held", [("say", "q_en"), ("say", "e_haan_haan_ma")]),
         nothing("H05_mm_hmm", [("say", "q_en"), ("say", "e_mm_hmm_us")]),
         nothing("H06_uh_huh", [("say", "q_en"), ("say", "e_uh_huh_us")]),

@@ -61,7 +61,10 @@ _DENY = [
     r"naaa",  # a drawn-out "naaa", kept apart from the softening tag "na" by _unstretch: a "no"
     r"no", r"nope", r"nah", r"nay", r"don'?t", r"dont", r"do not", r"not now", r"not yet", r"stop", r"cancel",
     r"abort", r"wait", r"hold on", r"hold off", r"hang on", r"never ?mind", r"negative", r"leave it",
-    r"keep (?:them|it|those) running", r"keep running", r"don'?t pause", r"skip it", r"forget it",
+    r"keep (?:them|it|those) running", r"keep running",
+    # "No, leave them running" was heard as "Now, leave them running" (5 Dec matrix K02): the rest still says no.
+    r"leave (?:them|those|these|it|all)(?: (?:all|three))?(?: (?:running|on|alone|be|as (?:they|it) (?:are|is)))?",
+    r"let (?:them|it|those) (?:run|be)", r"keep (?:them|it|those) (?:on|going|live)", r"don'?t pause", r"skip it", r"forget it",
     r"nahi?n?", r"nai", r"na", r"naa", r"nahi?n? nahi?n?", r"mat", r"mat karo", r"mat kar", r"ruko", r"ruk jao",
     r"ruk", r"rehne do", r"rahne do", r"chhodo", r"chhod do", r"choddo", r"abhi nahi?n?", r"bilkul nahi?n?",
     r"cancel karo", r"band karo mat",
@@ -405,6 +408,13 @@ def _number_not_count(t: str, count: int | None) -> str | None:
     return None
 
 
+# "Wait, what's the spend on those?": the "wait" opens a question, it does not cancel. The rest must hold no other
+# negative word ("wait, don't", "hold on, no") and is never a yes on its own: the proposal stays open (AMBIGUOUS).
+_WAIT_THEN_QUESTION_RE = re.compile(
+    r"^(?:wait|hold on|hang on|one sec(?:ond)?|ek (?:sec|minute|min)) ?,? (?:a (?:sec(?:ond)?|minute) ?,? )?"
+    r"(?=(?:what|whats|what's|how|which|why|when|who|where|kitna|kitne|kitni|kya|kaun|kaunsa|kaise|kab|kyun)\b)")
+
+
 def classify(text: str, action: Action | None = None, *, undo: bool = False,
              direction: Direction | None = None, count: int | None = None) -> Approval:
     """Classify one user reply to a pending proposal. Pure and deterministic.
@@ -436,6 +446,8 @@ def classify(text: str, action: Action | None = None, *, undo: bool = False,
         # After the yes it takes the yes back ("kar do. actually koi baat nahi"); without a "do it" it is "never mind".
         return Approval("AMBIGUOUS", "a polite 'never mind' next to the yes: please confirm with yes or no", raw)
     t = _IDIOM_RE.sub(" __idiom_yes__ ", t)
+    if (q := _WAIT_THEN_QUESTION_RE.match(t.strip())) and not _DENY_RE.search(t.strip()[q.end():]):
+        return Approval("AMBIGUOUS", "a question first ('wait, what's...?'): answer it, the proposal stays open", raw)
     if m := _DENY_RE.search(t):
         return Approval("DENY", f"negative or stop word: '{_shown(m)}'", raw)
     # "Kar do? Na." / "haan, na": a "na" after a sentence break is a separate "no", not the softening tag.

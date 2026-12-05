@@ -1,0 +1,555 @@
+{
+ "summary": {
+  "where": "deployed: Cloud Run (asia-south1) + Gemini Live on Vertex AI + live Meta Marketing API sandbox + BigQuery + Firestore",
+  "when_ist": "05 Dec 2026, 13:36-14:26 IST",
+  "cycles": 15,
+  "mix": "live checks: typed and spoken questions, full and partial approvals, single pause, budget cut, and the undo of each",
+  "question_to_first_spoken_answer_s": {
+   "p50": 2.79,
+   "p90": 5.13
+  },
+  "question_to_proposal_s": {
+   "p50": 2.25,
+   "p90": 4.57
+  },
+  "approval_to_verified_s": {
+   "p50": 4.33,
+   "p90": 6.28
+  },
+  "agent_time_question_to_action_s": {
+   "p50": 7.54,
+   "p90": 9.25
+  },
+  "cost_inr": {
+   "p50": 1.78,
+   "p90": 2.68
+  }
+ },
+ "cycles": [
+  {
+   "scenario": "typed_click",
+   "cycle_id": "c_d6d5c669",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 4.078,
+    "question_to_proposal": 3.528,
+    "approval_to_platform_ack": 1.458,
+    "approval_to_verified": 5.197,
+    "agent_time_question_to_action": 8.725,
+    "wall_clock_including_human": 27.152
+   },
+   "tokens": {
+    "in_text": 9139,
+    "in_audio": 387,
+    "in_image": 0,
+    "out_text": 482,
+    "out_audio": 588,
+    "total": 10596
+   },
+   "cost": {
+    "gemini_usd": 0.01724,
+    "cloud_run_usd": 0.00072,
+    "cloud_run_billed_s": 27.152,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.01796,
+    "total_inr": 1.5086,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 1,
+   "platform_calls": 9
+  },
+  {
+   "scenario": "typed_click",
+   "cycle_id": "c_1feab432",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 1.715,
+    "question_to_proposal": 1.338,
+    "approval_to_platform_ack": 1.397,
+    "approval_to_verified": 4.784,
+    "agent_time_question_to_action": 6.122,
+    "wall_clock_including_human": 14.506
+   },
+   "tokens": {
+    "in_text": 11588,
+    "in_audio": 1916,
+    "in_image": 0,
+    "out_text": 226,
+    "out_audio": 201,
+    "total": 13931
+   },
+   "cost": {
+    "gemini_usd": 0.017868,
+    "cloud_run_usd": 0.000384,
+    "cloud_run_billed_s": 14.506,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.018252,
+    "total_inr": 1.5332,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 1,
+   "platform_calls": 9
+  },
+  {
+   "scenario": "hinglish",
+   "cycle_id": "c_726eb4e0",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 5.538,
+    "question_to_proposal": 5.038,
+    "approval_to_platform_ack": 2.915,
+    "approval_to_verified": 6.543,
+    "agent_time_question_to_action": 11.581,
+    "wall_clock_including_human": 55.742
+   },
+   "tokens": {
+    "in_text": 8947,
+    "in_audio": 619,
+    "in_image": 0,
+    "out_text": 409,
+    "out_audio": 353,
+    "total": 10328
+   },
+   "cost": {
+    "gemini_usd": 0.014644,
+    "cloud_run_usd": 0.001477,
+    "cloud_run_billed_s": 55.742,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.016121,
+    "total_inr": 1.3542,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 2,
+   "platform_calls": 9
+  },
+  {
+   "scenario": "hinglish",
+   "cycle_id": "c_9ae565e7",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 2.477,
+    "question_to_proposal": 2.084,
+    "approval_to_platform_ack": 3.067,
+    "approval_to_verified": 7.166,
+    "agent_time_question_to_action": 9.25,
+    "wall_clock_including_human": 55.528
+   },
+   "tokens": {
+    "in_text": 11099,
+    "in_audio": 1691,
+    "in_image": 0,
+    "out_text": 298,
+    "out_audio": 96,
+    "total": 13184
+   },
+   "cost": {
+    "gemini_usd": 0.01589,
+    "cloud_run_usd": 0.001471,
+    "cloud_run_billed_s": 55.528,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.017362,
+    "total_inr": 1.4584,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 2,
+   "platform_calls": 9
+  },
+  {
+   "scenario": "unsure_then_yes",
+   "cycle_id": "c_ada8d38c",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 5.249,
+    "question_to_proposal": 4.654,
+    "approval_to_platform_ack": 2.488,
+    "approval_to_verified": 6.056,
+    "agent_time_question_to_action": 10.71,
+    "wall_clock_including_human": 70.564
+   },
+   "tokens": {
+    "in_text": 16112,
+    "in_audio": 2316,
+    "in_image": 0,
+    "out_text": 634,
+    "out_audio": 675,
+    "total": 19737
+   },
+   "cost": {
+    "gemini_usd": 0.029985,
+    "cloud_run_usd": 0.00187,
+    "cloud_run_billed_s": 70.564,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.031855,
+    "total_inr": 2.6758,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 2,
+   "platform_calls": 9
+  },
+  {
+   "scenario": "unsure_then_yes",
+   "cycle_id": "c_72a552ce",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 2.189,
+    "question_to_proposal": 1.78,
+    "approval_to_platform_ack": 2.782,
+    "approval_to_verified": 6.279,
+    "agent_time_question_to_action": 8.059,
+    "wall_clock_including_human": 54.355
+   },
+   "tokens": {
+    "in_text": 11213,
+    "in_audio": 2797,
+    "in_image": 0,
+    "out_text": 306,
+    "out_audio": 132,
+    "total": 14448
+   },
+   "cost": {
+    "gemini_usd": 0.019762,
+    "cloud_run_usd": 0.00144,
+    "cloud_run_billed_s": 54.355,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.021202,
+    "total_inr": 1.781,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 2,
+   "platform_calls": 9
+  },
+  {
+   "scenario": "yes_but_only_men",
+   "cycle_id": "c_24c734ef",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 5.127,
+    "question_to_proposal": 4.569,
+    "approval_to_platform_ack": 2.626,
+    "approval_to_verified": 2.975,
+    "agent_time_question_to_action": 7.544,
+    "wall_clock_including_human": 63.463
+   },
+   "tokens": {
+    "in_text": 19936,
+    "in_audio": 2722,
+    "in_image": 0,
+    "out_text": 772,
+    "out_audio": 712,
+    "total": 24142
+   },
+   "cost": {
+    "gemini_usd": 0.035136,
+    "cloud_run_usd": 0.001682,
+    "cloud_run_billed_s": 63.463,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.036818,
+    "total_inr": 3.0927,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 3,
+   "platform_calls": 3
+  },
+  {
+   "scenario": "partial_two",
+   "cycle_id": "c_539dfd45",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 5.023,
+    "question_to_proposal": 4.509,
+    "approval_to_platform_ack": 2.527,
+    "approval_to_verified": 4.335,
+    "agent_time_question_to_action": 8.844,
+    "wall_clock_including_human": 67.0
+   },
+   "tokens": {
+    "in_text": 16267,
+    "in_audio": 2121,
+    "in_image": 0,
+    "out_text": 801,
+    "out_audio": 530,
+    "total": 19719
+   },
+   "cost": {
+    "gemini_usd": 0.028528,
+    "cloud_run_usd": 0.001775,
+    "cloud_run_billed_s": 67.0,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.030303,
+    "total_inr": 2.5455,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 3,
+   "platform_calls": 6
+  },
+  {
+   "scenario": "partial_two",
+   "cycle_id": "c_1c079b18",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 1.928,
+    "question_to_proposal": 1.459,
+    "approval_to_platform_ack": 2.606,
+    "approval_to_verified": 4.536,
+    "agent_time_question_to_action": 5.995,
+    "wall_clock_including_human": 52.637
+   },
+   "tokens": {
+    "in_text": 11545,
+    "in_audio": 2600,
+    "in_image": 0,
+    "out_text": 277,
+    "out_audio": 155,
+    "total": 14577
+   },
+   "cost": {
+    "gemini_usd": 0.019565,
+    "cloud_run_usd": 0.001395,
+    "cloud_run_billed_s": 52.637,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.02096,
+    "total_inr": 1.7607,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 2,
+   "platform_calls": 6
+  },
+  {
+   "scenario": "single_pause_lal",
+   "cycle_id": "c_4725c201",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 2.785,
+    "question_to_proposal": 2.248,
+    "approval_to_platform_ack": 2.683,
+    "approval_to_verified": 3.024,
+    "agent_time_question_to_action": 5.272,
+    "wall_clock_including_human": 15.156
+   },
+   "tokens": {
+    "in_text": 15463,
+    "in_audio": 750,
+    "in_image": 0,
+    "out_text": 625,
+    "out_audio": 237,
+    "total": 17075
+   },
+   "cost": {
+    "gemini_usd": 0.019504,
+    "cloud_run_usd": 0.000402,
+    "cloud_run_billed_s": 15.156,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.019905,
+    "total_inr": 1.6721,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 3,
+   "platform_calls": 3
+  },
+  {
+   "scenario": "single_pause_lal",
+   "cycle_id": "c_5d6bc271",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 1.551,
+    "question_to_proposal": 1.184,
+    "approval_to_platform_ack": 2.428,
+    "approval_to_verified": 2.751,
+    "agent_time_question_to_action": 3.935,
+    "wall_clock_including_human": 12.834
+   },
+   "tokens": {
+    "in_text": 14162,
+    "in_audio": 1908,
+    "in_image": 0,
+    "out_text": 299,
+    "out_audio": 201,
+    "total": 16570
+   },
+   "cost": {
+    "gemini_usd": 0.020103,
+    "cloud_run_usd": 0.00034,
+    "cloud_run_billed_s": 12.834,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.020443,
+    "total_inr": 1.7172,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 2,
+   "platform_calls": 3
+  },
+  {
+   "scenario": "budget_cut20",
+   "cycle_id": "c_fd09740e",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 3.36,
+    "question_to_proposal": 2.979,
+    "approval_to_platform_ack": 2.512,
+    "approval_to_verified": 2.81,
+    "agent_time_question_to_action": 5.789,
+    "wall_clock_including_human": 52.509
+   },
+   "tokens": {
+    "in_text": 15630,
+    "in_audio": 1065,
+    "in_image": 0,
+    "out_text": 480,
+    "out_audio": 384,
+    "total": 17559
+   },
+   "cost": {
+    "gemini_usd": 0.021685,
+    "cloud_run_usd": 0.001391,
+    "cloud_run_billed_s": 52.509,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.023077,
+    "total_inr": 1.9385,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 3,
+   "platform_calls": 3
+  },
+  {
+   "scenario": "budget_cut20",
+   "cycle_id": "c_2e3f06c5",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 1.41,
+    "question_to_proposal": 1.135,
+    "approval_to_platform_ack": 2.459,
+    "approval_to_verified": 2.777,
+    "agent_time_question_to_action": 3.912,
+    "wall_clock_including_human": 16.681
+   },
+   "tokens": {
+    "in_text": 14498,
+    "in_audio": 2808,
+    "in_image": 0,
+    "out_text": 208,
+    "out_audio": 353,
+    "total": 17867
+   },
+   "cost": {
+    "gemini_usd": 0.02447,
+    "cloud_run_usd": 0.000442,
+    "cloud_run_billed_s": 16.681,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.024912,
+    "total_inr": 2.0926,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 2,
+   "platform_calls": 3
+  },
+  {
+   "scenario": "hindi_only_women",
+   "cycle_id": "c_dcb1a2ec",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 4.847,
+    "question_to_proposal": 4.324,
+    "approval_to_platform_ack": 3.19,
+    "approval_to_verified": 3.513,
+    "agent_time_question_to_action": 7.837,
+    "wall_clock_including_human": 64.841
+   },
+   "tokens": {
+    "in_text": 19945,
+    "in_audio": 2944,
+    "in_image": 0,
+    "out_text": 792,
+    "out_audio": 839,
+    "total": 24520
+   },
+   "cost": {
+    "gemini_usd": 0.037423,
+    "cloud_run_usd": 0.001718,
+    "cloud_run_billed_s": 64.841,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.039141,
+    "total_inr": 3.2878,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 3,
+   "platform_calls": 3
+  },
+  {
+   "scenario": "hindi_only_women",
+   "cycle_id": "c_6d213b64",
+   "model": "gemini-3.8-live",
+   "outcome": "done",
+   "latency_s": {
+    "question_to_first_spoken_answer": 1.882,
+    "question_to_proposal": 1.623,
+    "approval_to_platform_ack": 2.499,
+    "approval_to_verified": 2.816,
+    "agent_time_question_to_action": 4.439,
+    "wall_clock_including_human": 15.699
+   },
+   "tokens": {
+    "in_text": 15440,
+    "in_audio": 4774,
+    "in_image": 0,
+    "out_text": 273,
+    "out_audio": 315,
+    "total": 20802
+   },
+   "cost": {
+    "gemini_usd": 0.030911,
+    "cloud_run_usd": 0.000416,
+    "cloud_run_billed_s": 15.699,
+    "cloud_run_basis": "wall clock from question to verified, including the buyer's thinking time (the WebSocket is billed while open); 1 vCPU + 1 GiB, request-based, Tier 1",
+    "total_usd": 0.031327,
+    "total_inr": 2.6314,
+    "pricing_source": "https://cloud.google.com/model-garden/pricing",
+    "pricing_checked": "4 Dec 2026",
+    "usd_inr": 84.0
+   },
+   "tool_calls": 2,
+   "platform_calls": 3
+  }
+ ]
+}

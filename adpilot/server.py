@@ -9,6 +9,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -20,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from .audit import AuditLog
 from .config import ROOT, Settings, load_settings
 from .data.store import PerformanceStore
-from .gate import ActionGate
+from .gate import ActionGate, DemoBaseline
 from .platforms.factory import make_platforms
 from .tools import AgentTools, load_catalog_or_scenario
 from .voice.session import VoiceSession
@@ -29,6 +31,11 @@ log = logging.getLogger("adpilot")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 WEB = ROOT / "web"
 MAX_SESSIONS = 20
+# A browser that reconnects (network blip, laptop asleep) with the same tab id carries on the same Gemini
+# conversation: the last session's resumption handle is kept this long. Proposals never carry over.
+RESUME_TTL_S = 600.0
+MAX_RESUME_HANDLES = 200
+_SID_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
 def _mode(base: str, real_host: str, real_label: str) -> str:
@@ -51,6 +58,7 @@ def public_config(s: Settings) -> dict:
         "audit_backend": s.audit_backend,
         "as_of": s.as_of_date().isoformat(),
         "proposal_ttl_s": s.proposal_ttl_s,
+        "demo_reset_on_close": s.demo_reset_on_close,
     }
 
 
@@ -60,9 +68,12 @@ async def lifespan(app: FastAPI):
     app.state.settings = s
     app.state.platforms = make_platforms(s)
     app.state.store = PerformanceStore(s)
+    app.state.warm_task = asyncio.create_task(app.state.store.warm())  # BigQuery table into memory
     app.state.audit = AuditLog(s)
+    app.state.demo_baseline = DemoBaseline()  # shared demo: original state of what sessions changed
     app.state.catalog = load_catalog_or_scenario(s)
     app.state.sessions = {}
+    app.state.resume_handles = {}  # tab id -> (Gemini resumption handle, saved at, monotonic)
     log.info("AdPilot ready: %s", public_config(s))
     yield
     for p in app.state.platforms.values():
@@ -168,6 +179,8 @@ async def ws_endpoint(ws: WebSocket):
         await send_json({"type": "proposal", "proposal": p.public()})
 
     gate = ActionGate(app.state.platforms, app.state.audit, s, on_change=on_gate_change)
+    if s.demo_reset_on_close:
+        gate.demo_baseline = app.state.demo_baseline
     tools = AgentTools(s, app.state.store, app.state.platforms, gate, app.state.catalog, hooks=session_ref)
     try:
         session = VoiceSession(s, tools, gate, send_json, send_bytes)
@@ -177,6 +190,11 @@ async def ws_endpoint(ws: WebSocket):
         return
     gate.session_id = session.id
     session_ref["session"] = session
+    sid = ws.query_params.get("sid", "")
+    sid = sid if _SID_RE.fullmatch(sid) else ""
+    saved = app.state.resume_handles.pop(sid, None) if sid else None
+    if saved and time.monotonic() - saved[1] <= RESUME_TTL_S:
+        session.resume_handle = saved[0]
     app.state.sessions[session.id] = session
 
     async def on_audit(rec: dict) -> None:
@@ -212,7 +230,17 @@ async def ws_endpoint(ws: WebSocket):
         for t in (runner, watcher):
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await t
+        if s.demo_reset_on_close:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.shield(gate.demo_restore()), timeout=30)
         app.state.sessions.pop(session.id, None)
+        if sid and session.resume_handle:
+            handles = app.state.resume_handles
+            handles[sid] = (session.resume_handle, time.monotonic())
+            for k in [k for k, v in handles.items() if time.monotonic() - v[1] > RESUME_TTL_S]:
+                handles.pop(k, None)
+            while len(handles) > MAX_RESUME_HANDLES:
+                handles.pop(next(iter(handles)))
 
 
 app.mount("/", StaticFiles(directory=WEB), name="web")

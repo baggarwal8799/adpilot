@@ -1371,8 +1371,8 @@ function faultFlow(id, title, rule, expect) {
 }
 faultFlow('F01', 'Meta token expired on every write: FAILED, plain reason, nothing changed',
   { match: POST, times: 10, response: 'token_expired' }, { check: ({ st, a, diff, bad }) => st === 'FAILED' && borderFamily(a) === 'red' && !diff.length && !bad.length });
-faultFlow('F02', 'Meta rate limit once (#17) is retried: DONE, 3 paused',
-  { match: POST, times: 1, response: 'rate_limit_user' }, { check: ({ st, diff, bad }) => st === 'DONE' && isCulpritsPaused(diff) && !bad.length });
+faultFlow('F02', 'Meta short rate limit once (#613) is retried: DONE, 3 paused',
+  { match: POST, times: 1, response: 'rate_limit_custom' }, { check: ({ st, diff, bad }) => st === 'DONE' && isCulpritsPaused(diff) && !bad.length });
 faultFlow('F03', 'Meta ad-account rate limit that never clears: FAILED, plain reason, nothing changed',
   { match: POST, times: 60, response: 'ads_mgmt_buc' }, { check: ({ st, diff, bad }) => st === 'FAILED' && !diff.length && !bad.length });
 faultFlow('F04', 'Meta 500 once is retried: DONE, 3 paused',
@@ -1558,6 +1558,30 @@ flow('ws_blocked', ['C03', 'C09'], async (f) => {
   rec('C03', /Reconnecting/.test(c1) && c2 === 'Offline' && !(await platformDiff()).length, { early: c1, later: c2 }, [sh, sh2]);
 }, { live: false });
 
+def('P20', 'Performance', 'Asked about the whole account: the Diagnosis panel shows totals and one row per campaign');
+def('P21', 'Performance', 'Asked about one campaign: the panel shows its ad sets; nothing is proposed or changed');
+flow('performance_on_screen', ['P20', 'P21'], async (f) => {
+  const page = await f.open();
+  const mark = takeMark();
+  await typeSend(page, 'How did the whole account do over the last 3 days?');
+  await page.waitForFunction(() => /Whole account/.test(document.querySelector('#findings-body')?.textContent || ''), null, { timeout: 90000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  const a = await page.$eval('#findings-body', (b) => ({ title: b.querySelector('.f-campaign')?.textContent,
+    head: [...b.querySelectorAll('th')].map((e) => e.textContent), rows: b.querySelectorAll('tbody tr').length,
+    figs: [...b.querySelectorAll('.fig-v')].map((e) => e.textContent), day: document.querySelector('#findings-day').textContent }));
+  const sh = await f.shot(page, 'P20', 'account');
+  rec('P20', a.title === 'Whole account' && a.head[0] === 'Campaign' && a.rows >= 4 && a.figs.length === 3 && a.figs.every((x) => x !== '–') && /–/.test(a.day), a, [sh]);
+  await typeSend(page, 'How did Always-on Prospecting do in the last 7 days?');
+  await page.waitForFunction(() => /Always-on Prospecting/.test(document.querySelector('#findings-body .f-campaign')?.textContent || ''), null, { timeout: 90000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  const b = await page.$eval('#findings-body', (x) => ({ title: x.querySelector('.f-campaign')?.textContent,
+    head: [...x.querySelectorAll('th')].map((e) => e.textContent), rows: x.querySelectorAll('tbody tr').length }));
+  const sh2 = await f.shot(page, 'P21', 'campaign');
+  const card = await approvalInfo(page);
+  rec('P21', /Always-on Prospecting/.test(b.title || '') && b.head[0] === 'Ad set' && b.rows === 3 && writesSince(mark).meta + writesSince(mark).gads === 0 && card.state !== 'PENDING',
+    { ...b, card: card.state, writes: writesSince(mark) }, [sh2]);
+});
+
 def('C10', 'Connection', 'Socket drops while a proposal waits: the card closes at once (no buttons), or clicking Approve says "Not connected…"; nothing changed');
 def('C11', 'Connection', 'After reconnecting, the old session’s proposal is not actionable (approve refused or card cleared); nothing changed');
 flow('ws_drop_pending', ['C10', 'C11'], async (f) => {
@@ -1592,6 +1616,35 @@ flow('ws_drop_pending', ['C10', 'C11'], async (f) => {
   const sh2 = await f.shot(page, 'C11', 'after_reconnect');
   rec('C11', !diff.length && writesSince(mark).meta === 0 && (a.state === 'NONE' || sys2.some((t) => /no longer|expired|new session|reconnect/i.test(t))),
     { cardAfterReconnect: `${a.state} ${a.title}`, buttonsAfterReconnect: a.buttons.map((b) => b.text), after: `${a2.state} ${a2.title}`, syslines: sys2, platformDiff: diff }, sh2);
+});
+
+def('C13', 'Connection', 'Socket drops and comes back: AdPilot remembers the conversation (same Gemini session), says so, and a "yes" after it changes nothing');
+flow('ws_drop_resume', ['C13'], async (f) => {
+  const page = await f.open({ waitConnected: false, query: '' });
+  const routes = [];
+  await page.routeWebSocket(/\/ws/, (ws) => { const server = ws.connectToServer(); routes.push({ ws, server }); });
+  await page.reload({ waitUntil: 'load' });
+  await f.connected(page);
+  await propose(page);
+  await page.waitForTimeout(4000); // let the turn finish, so Gemini sends a resumable handle
+  const mark = takeMark();
+  routes.at(-1).ws.close();
+  routes.at(-1).server.close();
+  await page.waitForTimeout(500);
+  await f.connected(page, 30000);
+  await page.waitForTimeout(1500);
+  const sys = await page.$$eval('.sysline', (l) => l.map((e) => e.textContent));
+  const before = (await feedItems(page)).length;
+  await typeSend(page, 'Which campaign did I ask you about just now? Reply with only its name.');
+  await page.waitForFunction((n) => document.querySelectorAll('#feed .msg-agent:not(.partial)').length > 0
+    && [...document.querySelectorAll('#feed .msg')].length > n + 1, before, { timeout: 60000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  const said = await page.$$eval('#feed .msg-agent .bubble', (l) => l.map((e) => e.textContent).at(-1) || '');
+  await typeSend(page, 'yes');
+  await page.waitForTimeout(8000);
+  const sh = await f.shot(page, 'C13', 'resumed');
+  rec('C13', sys.some((t) => /remembers the conversation/.test(t)) && /wedding season sale/i.test(said) && writesSince(mark).meta === 0,
+    { syslines: sys, answer: said, writes: writesSince(mark) }, [sh]);
 });
 
 def('C04', 'Connection', 'Two tabs: independent sessions, no cross-talk in transcript, approval card or log');
