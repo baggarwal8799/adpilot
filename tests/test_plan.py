@@ -222,3 +222,12 @@ async def test_the_voice_diagnosis_pause_is_linked_to_the_plan_fix(env):
     await t.gate.record_user_utterance("yes", source="text")
     e = await t.dispatch("execute_approved_action", {"proposal_id": pid})
     assert e["state"] == "DONE" and statuses(hooks)["F1"] == "done"
+
+
+@pytest.mark.parametrize("said", ["3", "third", "teesra", "तीसरा", "F3", "fix 3"])
+async def test_an_ordinal_is_the_fix_number_not_the_position_read_aloud(env, said):
+    """Voice run (12 Dec, L16/L17): the brief read F1, F2, F4 and "teesra fix" became F4. Third means F3."""
+    t, *_ = env
+    await t.dispatch("fix_plan", {})
+    r = await t.dispatch("propose_fix", {"fix_id": said})
+    assert r["ok"] and r["fix_id"] == "F3" and r["kind"] == "budget_shift", r  # F3 is the move; F4 is advice

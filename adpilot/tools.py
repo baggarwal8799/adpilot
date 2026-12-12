@@ -149,12 +149,61 @@ class AgentTools:
         # The language of the buyer's latest message that had one (see note_buyer_text): confirmation questions and
         # refusals are worded in it.
         self.buyer_language: Lang = "en"
+        # The buyer's last two messages: an ad set the model picks is checked against the words they used.
+        self.recent_buyer_text: list[str] = []
 
     def note_buyer_text(self, text: str) -> Lang:
         """Read the language of one buyer message (typed or transcribed); a message with no signal ("ok") keeps the
-        last one. Returns the language now in use."""
+        last one. Returns the language now in use. The message is also kept for the ad set name check."""
         self.buyer_language = detect_language(text) or self.buyer_language
+        if text and text.strip():
+            self.recent_buyer_text = [*self.recent_buyer_text, text.strip()][-2:]
         return self.buyer_language
+
+    def _named_elsewhere(self, chosen: list[dict]) -> str | None:
+        """A speakable refusal when the buyer's own words name a DIFFERENT ad set clearly better than one the model
+        chose, competing for the same words (full voice run, 12 Dec, M13: "Past Purchasers" became "CR | Past
+        Customers 180d"). None when the buyer named no ad set ("pause them") or the choice fits their words."""
+        said = set(_name_words(" ".join(self.recent_buyer_text)))
+        if not said or not chosen:
+            return None
+        names = {o["id"]: _name_words(o["name"]) for o in self.objects.values()}
+        df: dict[str, int] = {}
+        for words in names.values():
+            for w in set(words):
+                df[w] = df.get(w, 0) + 1
+
+        def hits(oid: str) -> set[str]:
+            return {w for w in names.get(oid, []) if any(an._similarity(q, w) >= 0.8 for q in said)}
+
+        def score(ws: set[str]) -> float:
+            return sum(1 / df[w] for w in ws)
+
+        chosen_ids = {o["id"] for o in chosen}
+        if not any(hits(o["id"]) for o in chosen):
+            # None of the chosen ad sets is in the buyer's words: refuse only when the words clearly name one other
+            # ad set ("pause the Men one" proposed for Women); "pause them" names none and passes.
+            named = sorted(((score(h), oid) for oid in names if oid not in chosen_ids and (h := hits(oid))),
+                           reverse=True)
+            if named and named[0][0] >= 1.0 and (len(named) == 1 or named[1][0] < named[0][0]):
+                other = self.objects[named[0][1]]["name"]
+                return (f"Did you mean {other}? The buyer's words name it, not "
+                        f"{', '.join(o['name'] for o in chosen)}. Nothing was proposed: ask which one they mean, "
+                        "then propose it with that ad set.")
+            return None
+        for o in chosen:
+            mine = hits(o["id"])
+            rivals = sorted(((score(h), oid) for oid in names if oid not in chosen_ids
+                             and (h := hits(oid)) & mine), reverse=True)
+            if not rivals:
+                continue
+            best, oid = rivals[0]
+            runner_up = rivals[1][0] if len(rivals) > 1 else 0.0
+            if best >= score(mine) + 0.5 and best > runner_up:
+                other = self.objects[oid]["name"]
+                return (f"Did you mean {other}? The buyer's words name it rather than {o['name']}. Nothing was "
+                        "proposed: ask which one they mean, then propose it with that ad set.")
+        return None
 
     # ------------------------------------------------------------------ catalog indexes
     @staticmethod
@@ -658,9 +707,15 @@ class AgentTools:
 
     # ------------------------------------------------------------------ write tools (gated)
     async def propose_action(self, action: str, ad_set_ids: list[str], reason: str, budget_change_pct: float = 0.0) -> dict:
+        chosen = [o for ref in ad_set_ids or [] if (o := self._resolve_object(ref)) is not None]
+        if err := self._named_elsewhere(chosen):
+            return {"ok": False, "error": err}
         return await self._link_to_plan(await self._propose_action(action, ad_set_ids, reason, budget_change_pct))
 
     async def propose_budget_shift(self, from_ad_set: str, to_ad_set: str, amount_inr: float, reason: str = "") -> dict:
+        chosen = [o for ref in (from_ad_set, to_ad_set) if (o := self._find_adset(ref)[0]) is not None]
+        if err := self._named_elsewhere(chosen):
+            return {"ok": False, "error": err}
         return await self._link_to_plan(await self._propose_budget_shift(from_ad_set, to_ad_set, amount_inr, reason))
 
     async def _link_to_plan(self, r: dict) -> dict:
@@ -794,7 +849,8 @@ class AgentTools:
         if not self.plan:
             return {"ok": False, "error": "There is no fix plan yet. Make the fix plan or the morning brief first."}
         self._sync_plan()
-        fix = next((x for x in self.plan if x["fix_id"] == str(fix_id).strip().upper()), None)
+        fix_id = _fix_id(fix_id)
+        fix = next((x for x in self.plan if x["fix_id"] == fix_id), None)
         if fix is None:
             return {"ok": False, "error": f"There is no fix {fix_id}; the plan has F1 to F{len(self.plan)}."}
         if not fix["actionable"]:
@@ -1058,6 +1114,43 @@ def _fix_identity(x: an.Fix) -> tuple:
     act = x["action"] or {}
     return (x["kind"], act.get("action"), tuple(sorted(act.get("ad_set_ids") or [])), act.get("from_ad_set_id"),
             act.get("to_ad_set_id"))
+
+
+# Words that name no ad set ("from", "budget", "pause"), and Devanagari spellings of ad set words the name check
+# should understand ("पास्ट परचेज़र्स" = Past Purchasers).
+_NOT_A_NAME = frozenset({"the", "and", "from", "into", "with", "this", "that", "them", "these", "those", "one", "ones",
+                         "set", "sets", "adset", "adsets", "budget", "pause", "move", "shift", "transfer", "daily",
+                         "please", "kar", "karo", "mein", "daal", "laga", "wala", "wali", "wale", "campaign"})
+_AD_SET_DEVANAGARI = {"पास्ट": "past", "परचेजर्स": "purchasers", "परचेसर्स": "purchasers", "कस्टमर्स": "customers",
+                      "कस्टमर": "customers", "एडवांटेज": "advantage", "ऑडियंस": "audience", "वीडियो": "video",
+                      "मेन": "men", "विमेन": "women", "वीमेन": "women", "वुमेन": "women", "मेट्रोज": "metros",
+                      "मेट्रो": "metros", "लुकअलाइक": "lookalike", "रीटार्गेटिंग": "retargeting"}
+
+
+def _name_words(text: str) -> list[str]:
+    """The words of an ad set name or a buyer message that can name an ad set: 3+ letters, not filler."""
+    text = " ".join(_AD_SET_DEVANAGARI.get(w.replace("़", ""), w) for w in re.split(r"[\s,.;:!?।|]+", text))
+    words = an._tokens(text)
+    return [w for w in words if len(w) >= 3 and w not in _NOT_A_NAME and not w.isdigit()]
+
+
+_ORDINALS = {"first": 1, "1st": 1, "pehla": 1, "pahla": 1, "pehle": 1, "pehli": 1, "पहला": 1, "पहले": 1, "पहली": 1,
+             "second": 2, "2nd": 2, "doosra": 2, "dusra": 2, "doosri": 2, "dusri": 2, "दूसरा": 2, "दूसरी": 2,
+             "third": 3, "3rd": 3, "teesra": 3, "tisra": 3, "teesri": 3, "tisri": 3, "तीसरा": 3, "तीसरी": 3,
+             "fourth": 4, "4th": 4, "chautha": 4, "chauthi": 4, "चौथा": 4, "चौथी": 4,
+             "fifth": 5, "5th": 5, "paanchva": 5, "panchva": 5, "पांचवां": 5, "पाँचवाँ": 5}
+
+
+def _fix_id(raw: str) -> str:
+    """"F3", "3", "fix 3", "third", "teesra", "तीसरा" -> "F3": an ordinal is the fix's number, never the position in a
+    list read aloud (voice run, 12 Dec: a brief read F1, F2, F4, and "teesra fix" became F4)."""
+    text = str(raw or "").strip()
+    if m := re.fullmatch(r"(?i)\s*(?:fix\s*)?f?\s*(\d+)\s*", text):
+        return f"F{int(m.group(1))}"
+    for word in re.split(r"[\s,.!?।]+", text.lower()):
+        if word in _ORDINALS:
+            return f"F{_ORDINALS[word]}"
+    return text.upper()
 
 
 def _is_fix_change(act: an.FixAction, p: Proposal, s: Settings) -> bool:

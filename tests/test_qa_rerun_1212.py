@@ -147,3 +147,40 @@ async def test_plan_and_brief_tell_the_model_to_name_the_top_fix_whatever_was_sa
         assert "(F1)" in step and "A yes said in advance approves nothing" in step
     assert "never say there is no issue" in PLAN_NEXT_STEP
     assert "Never say there is no issue when it has fixes" in SYSTEM_PROMPT
+
+
+# ------------------------------------------------------------------ M13 the ad set the buyer named
+PAST_CUSTOMERS = "CR | Past Customers 180d | Cross-sell"
+
+
+@pytest.mark.parametrize("said", ["Advantage+ से 2400 Past Purchasers में डाल दो।",
+                                  "move 2400 from Advantage+ to Past Purchasers",
+                                  "पास्ट परचेज़र्स में 2400 डाल दो Advantage से"])
+async def test_a_move_to_a_different_ad_set_than_the_buyer_named_is_refused(tools, said):
+    """Full voice run (12 Dec, M13): the model moved the money to Past Customers; the buyer said Past Purchasers."""
+    tools.note_buyer_text(said)
+    r = await tools.dispatch("propose_budget_shift", {"from_ad_set": GIVER, "to_ad_set": PAST_CUSTOMERS,
+                                                      "amount_inr": 2400})
+    assert not r["ok"] and r["error"].startswith(f"Did you mean {TAKER}?") and "Nothing was proposed" in r["error"]
+    assert tools.gate.current() is None
+
+
+async def test_the_ad_set_the_buyer_named_is_proposed(tools):
+    tools.note_buyer_text("Advantage+ से 2400 Past Purchasers में डाल दो।")
+    r = await tools.dispatch("propose_budget_shift", {"from_ad_set": GIVER, "to_ad_set": TAKER, "amount_inr": 2400})
+    assert r["ok"], r
+
+
+async def test_a_follow_up_naming_no_ad_set_is_not_checked(tools):
+    tools.note_buyer_text("Wedding Season Sale ka ROAS kyun gira?")
+    tools.note_buyer_text("haan teeno pause kar do")
+    ids = [o["id"] for o in tools.objects.values() if "Video 07" in o["name"]]
+    r = await tools.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": ids, "reason": "r"})
+    assert r["ok"], r
+
+
+async def test_a_pause_of_another_ad_set_than_the_one_named_is_refused(tools):
+    tools.note_buyer_text("pause the Men 25-44 one")
+    women = [o["id"] for o in tools.objects.values() if o["name"].startswith("WS | Women 25-44")]
+    r = await tools.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": women, "reason": "r"})
+    assert not r["ok"] and r["error"].startswith("Did you mean WS | Men 25-44 | Metros | Video 07?")

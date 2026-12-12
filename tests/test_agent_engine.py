@@ -268,6 +268,21 @@ async def test_the_approval_names_whoever_said_yes(engine):
     assert actors["approval_affirm"] == actors["execution_started"] == actors["execution_finished"] == "b@x.example"
 
 
+async def test_the_operator_refuses_an_ad_set_the_buyers_message_does_not_name(engine):
+    """Full voice run (12 Dec, M13), Gemini Enterprise path: the check reads this message's own text."""
+    _, cat, _ = engine
+    names = {a["name"]: a["id"] for c in cat["meta"]["campaigns"] for a in c["adsets"]}
+    text = "move 2400 from Advantage+ to Past Purchasers"
+    r = await agent.propose_budget_shift(names["AO | Advantage+ Audience | Static 09"],
+                                         names["CR | Past Customers 180d | Cross-sell"], 2400,
+                                         tool_context=ctx({}, "inv-1", text))
+    assert not r["ok"] and r["error"].startswith("Did you mean BC | Past Purchasers 365d | Collection 61?")
+    ok = await agent.propose_budget_shift(names["AO | Advantage+ Audience | Static 09"],
+                                          names["BC | Past Purchasers 365d | Collection 61"], 2400,
+                                          tool_context=ctx({}, "inv-2", text))
+    assert ok["ok"], ok
+
+
 def _approvers(monkeypatch, value: str) -> None:
     monkeypatch.setenv("APPROVERS", value)
     monkeypatch.setitem(agent._shared, "settings", Settings())
