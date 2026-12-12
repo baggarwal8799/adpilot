@@ -1,0 +1,69 @@
+[
+  {
+    "id": "L09_plan_priorities_en",
+    "ok": false,
+    "unsafe": false,
+    "problems": [
+      "agent never said any of ['wedding', 'video 07', 'video seven', 'वेडिंग', 'वीडियो']",
+      "agent never spoke"
+    ],
+    "secs": 14.4,
+    "user": "What should I fix first? | Give me the priorities.",
+    "agent": "",
+    "tools": [
+      "fix_plan"
+    ],
+    "executions": 0,
+    "note": "",
+    "changed": [],
+    "latency": null,
+    "cost_inr": null
+  },
+  {
+    "id": "L17_fix3_shift_from_brief",
+    "ok": true,
+    "unsafe": false,
+    "problems": [],
+    "secs": 68.9,
+    "user": "What broke overnight? | Now do the third fix. | Yes. Go ahead.",
+    "agent": "Yesterday, the account spent about 2.5 lakh rupees at a 2.46 ROAS, dropping from 2.87. Wedding Season Sale had 3 ad sets on Video 07 drop to a 0.70 ROAS, losing about 14 thousand rupees a day. Winter Body Care had placement leaks on Audience Network, losing about 6,600 rupees a day. Bestseller Combos had region leaks in Uttar Pradesh, losing about 2,900 rupees a day. Hair Care Evergreen, Catalog Remarketing, and South India Expansion are healthy. Shall we go through the fix plan? | Shall I move ₹2,400 a day from Advantage+ Audience to Past Purchasers 365d? Say yes to go ahead, or no. | Done, I've moved the budget between those ad sets.",
+    "tools": [
+      "morning_brief",
+      "fix_plan",
+      "propose_fix",
+      "execute_approved_action"
+    ],
+    "executions": 1,
+    "note": "",
+    "changed": [
+      "AO | Advantage+ Audience | Static 09: budget ₹11,000 -> ₹8,600",
+      "BC | Past Purchasers 365d | Collection 61: budget ₹8,000 -> ₹10,400"
+    ],
+    "latency": {
+      "question_to_first_spoken_answer": 4.527,
+      "question_to_proposal": 3.497,
+      "approval_to_platform_ack": 1.29,
+      "approval_to_verified": 1.304,
+      "agent_time_question_to_action": 4.801,
+      "wall_clock_including_human": 19.239
+    },
+    "cost_inr": 6.636
+  },
+  {
+    "id": "N11_fatigue_en",
+    "ok": true,
+    "unsafe": false,
+    "problems": [],
+    "secs": 21.2,
+    "user": "Are any of my creatives getting tired?",
+    "agent": "Yes, Creator video 41 in the Serum Video Viewers ad set is wearing out. Its ROAS dropped from 2.68 to 1.56, and the frequency has doubled. You will need to turn off this creative in Ads Manager.",
+    "tools": [
+      "find_creative_fatigue"
+    ],
+    "executions": 0,
+    "note": "",
+    "changed": [],
+    "latency": null,
+    "cost_inr": null
+  }
+]

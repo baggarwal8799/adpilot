@@ -457,7 +457,31 @@ function applyConfig(c) {
     : meta.includes('mock') ? 'Pause and resume go to a local copy of the Meta API, never to live ads.'
       : 'Pause and resume never touch live ads.';
   $('data-note-reset').hidden = !cfg.demo_reset_on_close;
+  syncDataNoteTitle();
 }
+
+// ====================================================================== demo data note (one line, dismissible)
+
+const DATA_NOTE_KEY = 'adpilot.dataNoteHidden';
+
+function syncDataNoteTitle() {
+  const text = $('data-note-text');
+  const visible = [...text.childNodes].filter((n) => !(n instanceof HTMLElement && n.hidden));
+  text.title = visible.map((n) => n.textContent).join('').replace(/\s+/g, ' ').trim();
+}
+
+function hideDataNote() {
+  $('data-note').hidden = true;
+  try { sessionStorage.setItem(DATA_NOTE_KEY, '1'); } catch { /* storage blocked: hidden for this page only */ }
+}
+
+(() => {
+  let hidden = false;
+  try { hidden = sessionStorage.getItem(DATA_NOTE_KEY) === '1'; } catch { hidden = false; }
+  $('data-note').hidden = hidden;
+  syncDataNoteTitle();
+  $('data-note-close').addEventListener('click', hideDataNote);
+})();
 
 function onStatus(m) {
   if (m.model) applyConfig({ model: m.model });
@@ -521,7 +545,13 @@ function keepScrolled(fn) {
 
 const exampleSent = new Set(); // example questions clicked, so the conversation labels them as examples
 
+/** After the first question the welcome text folds away; the example questions stay as a slim row of chips. */
+function markStarted() {
+  $('findings').classList.add('is-started');
+}
+
 function addMessage(role, { typed = false, example = false } = {}) {
+  if (role === 'user') markStarted();
   const who = h('div', { class: 'msg-who' }, role === 'agent' ? 'AdPilot' : 'You');
   if (typed) who.append(h('span', { class: 'tag' }, example ? 'Example' : 'Typed'));
   const bubble = h('div', { class: 'bubble' });
@@ -809,6 +839,15 @@ function renderPerformance(pf) {
   pulse($('findings'), [{ opacity: 0.55 }, { opacity: 1 }], 400);
 }
 
+const CREATIVE_KINDS = { VID: 'Video', STA: 'Static', CAR: 'Carousel', UGC: 'UGC', REL: 'Reel', IMG: 'Image',
+  DPA: 'Catalog', COL: 'Collection', CRT: 'Creator' };
+
+/** "DIW-VID-07" -> "Video 07", as the plan and brief say it; anything else unchanged. */
+function creativeName(id) {
+  const m = /^[A-Z]{2,4}-([A-Z]{3})-(\d+)$/.exec(String(id ?? ''));
+  return m && CREATIVE_KINDS[m[1]] ? `${CREATIVE_KINDS[m[1]]} ${m[2]}` : String(id ?? '');
+}
+
 function causeLine(f, causes) {
   const creatives = new Set(causes.map((r) => r.creative).filter(Boolean));
   const shared = pick(f, 'shared_creative', 'cause_creative') ?? (creatives.size === 1 ? [...creatives][0] : undefined);
@@ -816,7 +855,7 @@ function causeLine(f, causes) {
   const revenue = causes.reduce((s, r) => s + (r.spend ?? 0) * (r.roas ?? 0), 0);
   const noun = ['ad set', 'ad sets'];
   const line = h('p', { class: 'f-cause' }, h('strong', {}, plural(causes.length, ...noun)));
-  if (shared) line.append(' running creative ', h('span', { class: 'creative' }, String(shared)));
+  if (shared) line.append(' running creative ', h('span', { class: 'creative' }, creativeName(shared)));
   line.append(' caused the drop');
   if (spend > 0) {
     line.append(': they spent ', h('strong', {}, fmtInr(spend)), ' at a ROAS of ', h('strong', {}, fmtRoas(revenue / spend)));
@@ -838,7 +877,7 @@ function findingsTable(rows, baseDays) {
   const head = h('tr', {}, h('th', { scope: 'col' }, noun),
     cols.map(([label, , cls, tip]) => h('th', { scope: 'col', class: cls || null, title: tip }, label)));
   const body = rows.map((r) => {
-    const tip = [r.name, r.creative ? `creative ${r.creative}` : ''].filter(Boolean).join(', ');
+    const tip = [r.name, r.creative ? `creative ${creativeName(r.creative)}` : ''].filter(Boolean).join(', ');
     const nameCell = h('td', { class: 'cell-name', title: tip },
       h('span', { class: 'row-title' }, shortName(r.name)),
       r.cause ? h('span', { class: 'row-cause-tag' }, 'Cause') : null);
@@ -994,9 +1033,17 @@ function renderBrief(b) {
   const a = b.account && typeof b.account === 'object' ? b.account : {};
   box.append(h('p', { class: 'brief-account' }, `Yesterday ${fmtInr(a.spend)} at ROAS `, h('strong', {}, fmtRoas(a.roas)),
     ` vs ${fmtRoas(a.baseline_roas)} the 7 days before `, h('span', { class: num(a.roas_change_pct) < 0 ? 'chg-down' : 'chg-up' }, `(${fmtPct(a.roas_change_pct)})`), '.'));
-  box.append(briefList('Issues', rowsOf(b.issues)), briefList('Opportunities', rowsOf(b.opportunities)));
   const healthy = Array.isArray(b.healthy_campaigns) ? b.healthy_campaigns : [];
-  if (healthy.length) box.append(h('p', { class: 'f-note' }, `Nothing to fix: ${healthy.join(', ')}.`));
+  if (healthy.length) box.append(h('p', { class: 'f-note brief-healthy' }, `Nothing to fix: ${healthy.join(', ')}.`));
+  const issues = rowsOf(b.issues);
+  const opps = rowsOf(b.opportunities);
+  if (issues.length || opps.length) {
+    const counts = [issues.length ? plural(issues.length, 'issue', 'issues') : '', opps.length ? plural(opps.length, 'opportunity', 'opportunities') : '']
+      .filter(Boolean).join(', ');
+    box.append(h('details', { class: 'disclosure brief-more' },
+      h('summary', {}, 'Show details', h('span', { class: 'disclosure-meta' }, ` · ${counts}`)),
+      briefList('Issues', issues), briefList('Opportunities', opps)));
+  }
   $('plan-aside').textContent = b.day ? `Brief for ${fmtDay(b.day)}` : '';
   showPlanCard();
 }
@@ -1374,7 +1421,11 @@ function renderApproval({ isNew = false } = {}) {
   body.replaceChildren(...kids.filter(Boolean));
 
   if (ds === 'PENDING') state.countdownTimer = setInterval(tickCountdown, 250);
-  if (isNew) pulse(card, [{ opacity: 0.4, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], 420);
+  if (isNew) {
+    const pane = card.closest('.pane-work');
+    if (pane && pane.clientHeight && pane.scrollTop > 0) pane.scrollTo({ top: 0, behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+    pulse(card, [{ opacity: 0.4, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], 420);
+  }
   else if (changed) pulse(stamp, [{ transform: 'scale(0.86)', opacity: 0.3 }, { transform: 'scale(1)', opacity: 1 }], 300);
 }
 
@@ -1430,9 +1481,9 @@ function renderMetrics() {
   const wall = num(lat.wall_clock_including_human);
   const grid = h('div', { class: 'lat' },
     latCell('Question → spoken answer', lat.question_to_first_spoken_answer),
-    latCell('Question → proposal', lat.question_to_proposal),
     latCell(`Approval → live on ${where}`, lat.approval_to_platform_ack, verified === undefined ? null : `verified in ${fmtDur(verified)}`),
     latCell('Agent time (excl. your thinking)', lat.agent_time_question_to_action, wall === undefined ? null : `${fmtDur(wall)} with your reply`));
+  const moreLat = h('div', { class: 'lat lat-more' }, latCell('Question → proposal', lat.question_to_proposal));
 
   const tokens = h('div', { class: 'm-tokens' },
     h('div', { class: 'm-k' }, `Tokens, ${fmtCount(tok.total)} in total`),
@@ -1452,7 +1503,6 @@ function renderMetrics() {
     h('div', { class: 'cost' },
       h('span', { class: 'cost-inr' }, inr === undefined ? '–' : inrCost.format(inr)),
       usd === undefined ? null : h('span', { class: 'cost-usd' }, fmtUsd(usd))));
-  const money = h('div', { class: 'm-section m-row' }, costBlock, tokens);
   const feet = h('div', { class: 'm-feet' },
     parts.length ? h('p', { class: 'foot' }, parts.join(' + ')) : null,
     pricingLink(cost));
@@ -1466,7 +1516,13 @@ function renderMetrics() {
       h('span', {}, fmtDur(o.latency_s?.agent_time_question_to_action)),
       h('span', {}, num(o.cost?.total_inr) === undefined ? '–' : inrCost.format(num(o.cost.total_inr))))))) : null;
 
-  body.replaceChildren(grid, money, feet, ...(history ? [history] : []));
+  // Keep the disclosure open across re-renders (a late token update re-sends the same cycle's report).
+  const wasOpen = Boolean(body.querySelector('details.m-more')?.open);
+  const more = h('details', { class: 'disclosure m-more' },
+    h('summary', {}, 'Tokens, prices and earlier cycles'),
+    moreLat, h('div', { class: 'm-section' }, tokens), feet, history);
+  more.open = wasOpen;
+  body.replaceChildren(h('div', { class: 'm-head' }, costBlock, grid), more);
 }
 
 // ====================================================================== action log

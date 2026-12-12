@@ -1199,7 +1199,7 @@ flow('hinglish_chip', ['X01', 'T19'], async (f) => {
 });
 
 // ---------------------------------------------------------------------------- supersede
-def('P16', 'Proposal', 'A new proposal replaces a waiting one: log says replaced; nothing changed');
+def('P16', 'Proposal', 'A new proposal replaces a waiting one: old one closed (replaced, or rejected by "instead"), new one waits; nothing changed');
 flow('supersede', ['P16'], async (f) => {
   const page = await f.open();
   await propose(page);
@@ -1213,7 +1213,10 @@ flow('supersede', ['P16'], async (f) => {
   const li = await logItems(page);
   const diff = await platformDiff();
   const sh = await f.shot(page, 'P16', 'replaced');
-  rec('P16', id2 && id2 !== id1 && li.some((i) => i.label === 'Proposal replaced by a newer one') && !diff.length, { newTitle: a.title, items: a.items, log: li.map((i) => i.label), platformDiff: diff }, sh);
+  // "Instead, ..." with no yes is a deliberate DENY since FIX lane 1 (adpilot/approval.py _ELSE_RE), so the log
+  // may say "Rejected by typing" rather than "replaced"; either way the old proposal closes and nothing changes.
+  const closed = li.some((i) => i.label === 'Proposal replaced by a newer one' || i.label === 'Rejected by typing');
+  rec('P16', id2 && id2 !== id1 && a.state === 'PENDING' && closed && !diff.length, { newTitle: a.title, items: a.items, log: li.map((i) => i.label), platformDiff: diff }, sh);
   await page.click('#approval .btn-reject').catch(() => {});
   await waitApproval(page, TERMINAL, 30000).catch(() => {});
 });

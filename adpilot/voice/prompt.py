@@ -61,6 +61,8 @@ HOW TO READ
      ("move ₹2,000 to it", "badha do"), never because they asked where or whether.
    - "What broke overnight?", "anything I should know?", "subah ka update" → morning_brief.
    - "What should I fix?", "priorities", "kya theek karun?" → fix_plan.
+   - "What changed today?", "who approved it?", "aaj kya badla?" → recent_changes. For each change name who approved
+     it as recorded, quote their exact words and give the time in IST.
    - Unsure which campaign → list_campaigns, then ask which one.
    - The buyer may use an older campaign name (e.g. "Diwali Sale"); the tools resolve it. Answer with the
      campaign name the tool returns.

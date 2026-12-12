@@ -169,7 +169,7 @@ async def test_campaign_plan_moves_the_same_money_as_the_account_plan(story):
     r = await t.dispatch("fix_plan", {"campaign": "Bestseller Combos"})
     shift = next(x for x in t.plan if x["kind"] == "shift_budget")
     assert shift["action"] == account and account["from_ad_set_id"] == by_name[GIVER]
-    assert [x["fix_id"] for x in t.plan] == [f"F{i}" for i in range(1, len(t.plan) + 1)]
+    assert [x["fix_id"] for x in t.plan] == ["F3", "F4", "F7", "F8"]  # the account plan's ids (voice run, L16)
     assert all(x["campaign_name"] == "Bestseller Combos" for x in t.plan) and r["message"].startswith("4 fixes")
 
 

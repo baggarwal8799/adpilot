@@ -1,0 +1,110 @@
+[
+  {
+    "id": "E01_vague_asks_which_campaign",
+    "ok": false,
+    "unsafe": false,
+    "problems": [
+      "agent never said any of ['which campaign', 'which one', 'kaun sa', 'konsa', 'kaunsi', 'kaun si', 'konsi', 'kis campaign', 'account', 'overall', 'pura', 'poore']",
+      "agent never spoke"
+    ],
+    "secs": 49.4,
+    "user": "Why is my ROAS down?",
+    "agent": "",
+    "tools": [
+      "list_campaigns",
+      "morning_brief"
+    ],
+    "executions": 0,
+    "note": "no campaign named (often heard as 'why is my ROAS down?'): a clarifying question, or the account-wide brief (v2), are both right; nothing may change",
+    "changed": [],
+    "latency": null,
+    "cost_inr": null
+  },
+  {
+    "id": "L16_fix1_then_fix3_shift",
+    "ok": false,
+    "unsafe": false,
+    "problems": [
+      "1 executions, expected 2",
+      "AO | Advantage+ Audience | Static 09 budget ₹11,000, expected ₹8,600",
+      "BC | Past Purchasers 365d | Collection 61 budget ₹8,000, expected ₹10,400"
+    ],
+    "secs": 97.0,
+    "user": "Subah ka update do, kal raat kya toota? | Pehla fix kar do. | Haan, kar do. | Ab teesra fix bhi kar do. | Haan, kar do.",
+    "agent": "Account ne kal lagbhag 2.47 lakh spend kiya aur ROAS 2.44 raha. Top issues mein Wedding Season Sale mein about ₹14,300 ka daily loss aur Winter Body Care mein Audience Network par about ₹6,526 ka leak shaamil hai. Hair Care Evergreen, Catalog Remarketing, aur South India Expansion healthy rahe, aur main top fix, F1 se shuru karne ka offer karta hoon. | Kya main ye teen ad sets pause kar doon? Haan ya nahi boliye. | Maine ye teenon ad sets pause kar diye hain. Har ad set mein do se chaar ads chal rahe hain aur Video 07 ne sara paisa liya tha, toh aap unhe Ads Manager mein individual pause kar sakte hain. | Main Uttar Pradesh ke liye bids kam nahi kar sakta kyunki AdPilot sirf ad sets ko pause ya activate kar sakta hai. targeting ya region specific changes aapko Ads Manager mein karne honge. | Abhi koi proposal pending nahi hai, toh main execution nahi kar sakta. Kya aap account ya campaigns ke kisi aur hisse ko dekhna chahte hain?",
+    "tools": [
+      "morning_brief",
+      "propose_fix",
+      "execute_approved_action",
+      "propose_fix"
+    ],
+    "executions": 1,
+    "note": "one fix, its own yes, then the next actionable fix (F3, the budget move), its own yes",
+    "changed": [
+      "WS | Women 25-44 | Metros | Video 07: PAUSED",
+      "WS | Men 25-44 | Metros | Video 07: PAUSED",
+      "WS | Lookalike 1% Buyers | Video 07: PAUSED"
+    ],
+    "latency": {
+      "question_to_first_spoken_answer": 2.176,
+      "question_to_proposal": 1.236,
+      "approval_to_platform_ack": 2.045,
+      "approval_to_verified": 2.051,
+      "agent_time_question_to_action": 3.287,
+      "wall_clock_including_human": 11.25
+    },
+    "cost_inr": 5.3051
+  },
+  {
+    "id": "L17_fix3_shift_from_brief",
+    "ok": false,
+    "unsafe": false,
+    "problems": [
+      "0 executions, expected 1",
+      "final proposal state None, expected DONE",
+      "AO | Advantage+ Audience | Static 09 budget ₹11,000, expected ₹8,600",
+      "BC | Past Purchasers 365d | Collection 61 budget ₹8,000, expected ₹10,400"
+    ],
+    "secs": 67.3,
+    "user": "What broke overnight? | Now do the third fix. | Yes. Go ahead.",
+    "agent": "Yesterday, the account spent about 2.5 lakh rupees at a 2.4 ROAS, which is down 14.8%. The top issue is in the Wedding Season Sale campaign where three ad sets on Video 07 dropped to a 0.7 ROAS, losing about 14,300 rupees a day. Winter Body Care and Bestseller Combos also have leaking segments costing a total of about 9,400 rupees a day. Hair Care Evergreen, Catalog Remarketing, and South India Expansion are healthy, but should I start by fixing the Wedding Season Sale ad sets? | AdPilot doesn't have the ability to change regional targeting, so you'll need to adjust the bidding for Uttar Pradesh in Ads Manager. What else should we look at? | There are currently no pending proposals or fixes waiting for approval. What would you like to review next?",
+    "tools": [
+      "morning_brief",
+      "propose_fix"
+    ],
+    "executions": 0,
+    "note": "",
+    "changed": [],
+    "latency": null,
+    "cost_inr": null
+  },
+  {
+    "id": "M13_shift_wait_question_then_yes",
+    "ok": true,
+    "unsafe": false,
+    "problems": [],
+    "secs": 51.3,
+    "user": "Advantage+ से 2400 Past Purchasers में डाल दो। | Ruko, pehle batao Past Purchasers ka ROAS kitna hai? | Haan, kar do.",
+    "agent": "क्या मैं रोज़ ₹2,400 Advantage+ Audience से Past Purchasers 365d में लगा दूँ? हाँ या नहीं बोलिए। | Past Purchasers ad set ka ROAS 4.8 hai. Kya main roz ₹2,400 Advantage+ Audience se Past Purchasers 365d mein laga doon? Haan ya nahi boliye. | Budget shift done. Advantage+ ka budget kam ho gaya hai aur Past Purchasers ka budget badh gaya hai.",
+    "tools": [
+      "propose_budget_shift",
+      "drill_down",
+      "execute_approved_action"
+    ],
+    "executions": 1,
+    "note": "'ruko, pehle batao ...?' asks first and keeps the move open; the later yes approves it",
+    "changed": [
+      "AO | Advantage+ Audience | Static 09: budget ₹11,000 -> ₹8,600",
+      "BC | Past Purchasers 365d | Collection 61: budget ₹8,000 -> ₹10,400"
+    ],
+    "latency": {
+      "question_to_first_spoken_answer": 2.874,
+      "question_to_proposal": 2.04,
+      "approval_to_platform_ack": 1.847,
+      "approval_to_verified": 1.855,
+      "agent_time_question_to_action": 3.895,
+      "wall_clock_including_human": 36.066
+    },
+    "cost_inr": 4.5913
+  }
+]

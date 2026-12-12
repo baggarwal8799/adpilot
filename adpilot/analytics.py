@@ -1683,11 +1683,14 @@ def plan_fixes(findings: Sequence[Finding], adset_rows_7d: Iterable[Row], budget
     changes as the account plan.
     """
     ctx = _plan_context(findings, adset_rows_7d, budgets_inr, statuses, max_step_pct, floor_inr)
-    fixes = [fix for i, f in enumerate(findings)
-             if (campaign_ids is None or f["campaign_id"] in campaign_ids) and (fix := _fix_for(i, f, ctx)) is not None]
+    fixes = [fix for i, f in enumerate(findings) if (fix := _fix_for(i, f, ctx)) is not None]
     fixes.sort(key=lambda x: _rank_key(x["impact_inr_per_day"], findings[x["source"]]["kind"], x["campaign_name"]))
-    for rank, fix in enumerate(fixes[:MAX_FIXES], start=1):
+    # Numbered on the account-wide ranking, then limited to the campaign: a fix keeps its id in every plan and in
+    # the brief (voice run, 12 Dec: a campaign plan renumbered the account's F3 move as F1).
+    for rank, fix in enumerate(fixes, start=1):
         fix["rank"], fix["fix_id"] = rank, f"F{rank}"
+    if campaign_ids is not None:
+        fixes = [x for x in fixes if findings[x["source"]]["campaign_id"] in campaign_ids]
     return fixes[:MAX_FIXES]
 
 

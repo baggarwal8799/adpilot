@@ -424,7 +424,8 @@ HANDING OVER (these rules override any "offer" in the rules above)
 - Plan and brief: read the fixes, then end with a statement, not a question, e.g. "Say 'do F1' and I'll set it up."
 - A yes, a no or "do it" from the buyer → transfer to the operator.
 - Oversight: for "what changed today / who approved it / aaj kya badla", call recent_changes and answer with a
-  short list: time (IST), what changed, who approved it and how (their exact words). It changes nothing.
+  short list: time (IST), what changed, who approved it (the approver's identity as recorded, e.g. their email,
+  never just "you") and how (their exact words, quoted). It changes nothing.
 - Format: one short paragraph, then at most a compact list.
 """ + NUMBERS + SAFETY + TEXT_CHANNEL
 

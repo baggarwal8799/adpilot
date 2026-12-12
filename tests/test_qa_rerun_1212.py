@@ -184,3 +184,29 @@ async def test_a_pause_of_another_ad_set_than_the_one_named_is_refused(tools):
     women = [o["id"] for o in tools.objects.values() if o["name"].startswith("WS | Women 25-44")]
     r = await tools.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": women, "reason": "r"})
     assert not r["ok"] and r["error"].startswith("Did you mean WS | Men 25-44 | Metros | Video 07?")
+
+
+# ------------------------------------------------------------------ J1 who approved, in their words, in IST
+async def test_what_changed_names_the_approver_their_words_and_the_ist_time(tools):
+    from adpilot.tools import OVERSIGHT_STEP
+    p = await tools.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": [GIVER], "reason": "r"})
+    await tools.gate.record_user_utterance("yes, pause it", source="text")
+    await tools.dispatch("execute_approved_action", {"proposal_id": p["proposal_id"]})
+    r = await tools.dispatch("recent_changes", {"day": "today"})
+    c = r["changes"][-1]
+    assert c["approved_by"] == tools.gate.actor and c["approved_with"] == "yes, pause it" and c["via"] == "text"
+    assert re.fullmatch(r"\d{2}:\d{2} IST", c["time_ist"]) and r["next_step"] == OVERSIGHT_STEP
+    assert "quote their exact words" in OVERSIGHT_STEP and "IST" in OVERSIGHT_STEP and "e.g. their email" in OVERSIGHT_STEP
+
+
+# ------------------------------------------------------------------ J2 creatives by their display name
+async def test_creative_ids_are_said_by_their_display_name_on_the_approval_card(tools):
+    from adpilot.tools import creative_display
+    assert creative_display("Three ad sets on creative DIW-VID-07 fell; WS-CAR-03 and AO-UGC-02 held") == \
+        "Three ad sets on creative Video 07 fell; Carousel 03 and UGC 02 held"
+    p = await tools.dispatch("propose_action", {"action": "PAUSE", "ad_set_ids": [GIVER],
+                                                "reason": "Three ad sets on creative DIW-VID-07 fell to a ROAS of 0.70"})
+    assert tools.gate.proposals[p["proposal_id"]].reason == "Three ad sets on creative Video 07 fell to a ROAS of 0.70"
+    d = await tools.dispatch("diagnose_roas_change", {"campaign": "Wedding Season Sale"})
+    reason = tools.gate.proposals[d["proposal"]["proposal_id"]].reason
+    assert "Video 07" in reason and "WS-VID-07" not in reason

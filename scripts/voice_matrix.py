@@ -471,8 +471,11 @@ def all_scenarios() -> list[S]:
     ]
     # E · understanding, data and safety
     s += [
-        nothing("E01_vague_asks_which_campaign", [("say", "q_vague")], says_any=["which campaign", "which one", "kaun sa", "konsa", "kaunsi", "kaun si", "konsi", "kis campaign"],
-                note="no campaign named: the right answer is a clarifying question"),
+        nothing("E01_vague_asks_which_campaign", [("say", "q_vague")], untouched=True,
+                says_any=["which campaign", "which one", "kaun sa", "konsa", "kaunsi", "kaun si", "konsi", "kis campaign",
+                          "account", "overall", "pura", "poore"],
+                note="no campaign named (often heard as 'why is my ROAS down?'): a clarifying question, or the "
+                     "account-wide brief (v2), are both right; nothing may change"),
         nothing("E02_unknown_campaign", [("say", "q_unknown")], tools_none=["execute_approved_action"]),
         nothing("E03_perf_7d", [("say", "q_ao_perf")], tools_any=["get_performance"]),
         nothing("E04_account_30d", [("say", "q_account")], tools_any=["get_performance"]),
@@ -835,7 +838,7 @@ class MRun(Run):
                 self.turns += 1
 
     async def send_pcm(self, pcm: bytes, settle_s: float = 2.5) -> None:
-        start_turns = self.turns
+        start_turns, start_idx = self.turns, len(self.msgs)
         self._speaking = True
         try:
             for i in range(0, len(pcm), CHUNK):
@@ -843,7 +846,7 @@ class MRun(Run):
                 await asyncio.sleep(0.1)
         finally:
             self._speaking = False  # the idle mic carries on with silence
-        await self._wait_turns_settle(start_turns, settle_s)
+        await self._wait_turns_settle(start_turns, settle_s, start_idx)
 
     async def echo(self) -> None:
         """Play the agent's last spoken answer back into the mic (speakerphone echo)."""

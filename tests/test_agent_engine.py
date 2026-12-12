@@ -283,6 +283,14 @@ async def test_the_operator_refuses_an_ad_set_the_buyers_message_does_not_name(e
     assert ok["ok"], ok
 
 
+async def test_the_buyers_fix_number_wins_on_the_gemini_enterprise_path(engine):
+    """Voice run (12 Dec, L16): the model sent F4 for "teesra fix"; the operator reads this message's own words."""
+    state: dict = {}
+    await agent.fix_plan(tool_context=ctx(state, "inv-1", "what should I fix?"))
+    r = await agent.propose_fix("F4", tool_context=ctx(state, "inv-2", "Ab teesra fix bhi kar do"))
+    assert r["ok"] and r["fix_id"] == "F3" and "F3 was proposed, not F4" in r["fix_id_note"]
+
+
 def _approvers(monkeypatch, value: str) -> None:
     monkeypatch.setenv("APPROVERS", value)
     monkeypatch.setitem(agent._shared, "settings", Settings())

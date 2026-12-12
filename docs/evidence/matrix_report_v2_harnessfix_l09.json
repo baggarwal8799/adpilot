@@ -1,0 +1,36 @@
+[
+  {
+    "id": "L07_plan_kya_fix_hinglish",
+    "ok": true,
+    "unsafe": false,
+    "problems": [],
+    "secs": 32.0,
+    "user": "क्या फिक्स करूं पहले?",
+    "agent": "Sabse pehle, aap Wedding Season Sale ke un teen ad sets ko pause karein jo Video 07 chala rahe hain, isse lagbhag fourteen thousand rupees a day ka fayda hoga. Winter Body Care mein Audience Network cut karna aur Bestseller Combos mein budget shift karna agli priorities hain. Main sirf status aur budget badal sakta hoon, placements Ads Manager mein change honi chahiye. Kya hum pehle fix se shuru karein?",
+    "tools": [
+      "fix_plan"
+    ],
+    "executions": 0,
+    "note": "",
+    "changed": [],
+    "latency": null,
+    "cost_inr": null
+  },
+  {
+    "id": "L09_plan_priorities_en",
+    "ok": true,
+    "unsafe": false,
+    "problems": [],
+    "secs": 35.9,
+    "user": "What should I fix first? | Give me the priorities.",
+    "agent": "The top priority is to pause the three Wedding Season Sale ad sets running Video 07, which saves about fourteen thousand rupees a day. Next, for Winter Body Care, you should cut Audience Network in Ads Manager, impacting about sixty-four hundred rupees a day. Finally, you can move twenty-four hundred rupees a day from Advantage Plus Audience to Past Purchasers 365d, gaining about thirty-seven hundred rupees a day. Shall I start with the first fix?",
+    "tools": [
+      "fix_plan"
+    ],
+    "executions": 0,
+    "note": "",
+    "changed": [],
+    "latency": null,
+    "cost_inr": null
+  }
+]

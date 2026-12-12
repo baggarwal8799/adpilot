@@ -49,16 +49,27 @@ BREAKDOWN_ADVICE = ("AdPilot cannot change placements, targeting, bids or creati
 PERIOD_HELP = ("The buyer's own time words, unchanged: 'yesterday', 'kal', 'last 7 days', 'last week', 'this week', "
                "'next week', or 'YYYY-MM-DD to YYYY-MM-DD'. Never rewrite them ('next week' is not 'this week'): the "
                "tool says when a period is in the future or has no data.")
+# Deployed app, 12 Dec: the model said budget moves "can be managed in Ads Manager" though F3 was one AdPilot does.
+CAN_DO_RULE = ("Fixes with can_do=true (pauses, budget changes, budget moves) AdPilot does after a yes; only advice "
+               "items are done in Ads Manager. Never say a budget move must be done in Ads Manager.")
+# Deployed app, 12 Dec: a rate-limited Meta read right after seeding hid every pause and budget fix, and the model
+# called it a "temporary system error".
+LIVE_UNREAD_STEP = ("Meta could not be read just now, so the pause and budget fixes are hidden; say so in one line and "
+                    "suggest asking again in a minute. Then read the advice items, if any: they are done in Ads "
+                    "Manager. Change nothing now.")
 BRIEF_NEXT_STEP = ("Say the account line, then at most 3 items (issues first), one clause each with its impact_spoken "
                    "and the word estimate, then the healthy campaigns in one clause. Name the top fix (F1) and offer "
                    "to start with it. Change nothing now. A yes said in advance approves nothing: approvals count "
-                   "only after a proposal, so never skip or hide a fix because of one.")
+                   "only after a proposal, so never skip or hide a fix because of one." + " " + CAN_DO_RULE)
 PLAN_NEXT_STEP = ("When there are fixes, always name the top one (F1) and read at most 3, each with its impact_spoken "
                   "(an estimate); never say there is no issue. A yes said in advance approves nothing: approvals "
                   "count only after a proposal. Offer to start with the first actionable fix. To do one, propose that "
                   "fix by its fix_id, ask yes/no, carry it out only after the answer, then offer the next: one fix per "
                   "proposal, never several at once. Advice fixes are done in Ads Manager: say AdPilot cannot change "
-                  "placements, targeting or creatives.")
+                  "placements, targeting or creatives." + " " + CAN_DO_RULE)
+# Gemini Enterprise, 12 Dec: "who approved it?" was answered "approved by you in our chat just now".
+OVERSIGHT_STEP = ("Name who approved (the approver's identity as recorded, e.g. their email), quote their exact words, "
+                  "and give the time in IST, for each change. Never say just \"you\".")
 ASK_NEXT_STEP = ("End your reply with confirm_line, word for word: it is the yes/no question in the buyer's language. "
                  "Then stop and wait for their answer: the change is carried out only after the buyer answers, never "
                  "in this same turn. If the buyer then writes in another language without a clear yes or no, ask "
@@ -413,7 +424,7 @@ class AgentTools:
             if imp.get("roas") is not None and imp.get("spend") is not None:
                 bits.append(f"ROAS {imp['roas']:.1f} on {an.format_inr(imp['spend'])} spent {per.label}")
             if sc.get("creative_id"):
-                bits.append(f"after switching to creative {sc['creative_id']}")
+                bits.append(f"after switching to {creative_display(sc['creative_id'])}")
             reason = (", ".join(bits) + ".") if bits else "Recommended by the ROAS diagnosis."
             try:
                 day = {a["adset_id"]: (a["name"], a["spend"], a["revenue"]) for a in d.get("ad_sets", [])}
@@ -605,10 +616,13 @@ class AgentTools:
         brief = an.morning_brief(findings, fixes, inputs.adset_rows, inputs.end)
         await self._set_plan(fixes, "Whole account")
         await self._hook("on_brief", _brief_for_ui(brief))
+        doable = {x["fix_id"] for x in fixes if x["actionable"]}
         for item in [*brief["issues"], *brief["opportunities"]]:
             item["impact_spoken"] = _spoken(item["impact_inr_per_day"])  # type: ignore[typeddict-unknown-key]
+            item["can_do"] = item.get("fix_id") in doable  # type: ignore[typeddict-unknown-key]
         day_label = an.resolve_period("yesterday", self.s.as_of_date()).label
-        return {"ok": True, **brief, "day_label": day_label, "notes": inputs.live.notes, "next_step": BRIEF_NEXT_STEP}
+        return {"ok": True, **brief, "day_label": day_label, "notes": inputs.live.notes,
+                "next_step": LIVE_UNREAD_STEP if inputs.live.notes else BRIEF_NEXT_STEP}
 
     async def fix_plan(self, campaign: str = "") -> dict:
         """Ranked fixes with estimated rupee impact, for the account or one campaign."""
@@ -632,7 +646,8 @@ class AgentTools:
             message = "Nothing to change: " + "; ".join(f["headline"] for f in findings[:2]) + "."
         return {"ok": True, "scope": scope.title, "healthy": healthy,
                 "fixes": [_fix_for_model(x) for x in fixes], "message": message, "notes": inputs.live.notes,
-                "next_step": PLAN_NEXT_STEP if fixes else "Say plainly there is nothing to fix; never invent a problem."}
+                "next_step": LIVE_UNREAD_STEP if inputs.live.notes else PLAN_NEXT_STEP if fixes
+                else "Say plainly there is nothing to fix; never invent a problem."}
 
     def _plan_fixes(self, inputs: PlanInputs, findings: list[an.Finding],
                     campaign_ids: list[str] | None = None) -> list[an.Fix]:
@@ -787,7 +802,8 @@ class AgentTools:
             day_numbers = await self._yesterday_numbers([sp.object_id for sp in specs])
         losing = [(n, rev / sp) for n, sp, rev in (day_numbers or {}).values()
                   if raising and sp > 0 and rev / sp < 1.0]
-        p = await self.gate.propose(specs, reason, capped_from=f"{abs(capped[0]):.0f}%" if capped else "")
+        p = await self.gate.propose(specs, creative_display(reason),
+                                    capped_from=f"{abs(capped[0]):.0f}%" if capped else "")
         pub = p.public()
         await self._hook("on_proposal", pub)
         return {**_proposal_result(p, self.s, self.buyer_language, day_numbers if action == "PAUSE" else None,
@@ -831,7 +847,7 @@ class AgentTools:
             return {"ok": False, "error": "These budgets are too small to move money within the "
                                           f"{self.s.max_budget_change_pct:.0f}% / "
                                           f"₹{self.s.min_daily_budget_minor // 100:,} limits."}
-        why = reason or (f"Move {an.format_inr(amount / 100)} a day from {an.short_adset_name(src['name'])} to "
+        why = creative_display(reason) or (f"Move {an.format_inr(amount / 100)} a day from {an.short_adset_name(src['name'])} to "
                          f"{an.short_adset_name(dst['name'])}.")
         p = await self.gate.propose([ItemSpec("meta", src["id"], "SET_BUDGET", a.daily_budget_minor - amount),
                                      ItemSpec("meta", dst["id"], "SET_BUDGET", b.daily_budget_minor + amount)], why,
@@ -849,10 +865,15 @@ class AgentTools:
         if not self.plan:
             return {"ok": False, "error": "There is no fix plan yet. Make the fix plan or the morning brief first."}
         self._sync_plan()
-        fix_id = _fix_id(fix_id)
+        fix_id, corrected = _fix_id(fix_id), None
+        said = _fix_said(self.recent_buyer_text[-1]) if self.recent_buyer_text else None
+        if said and said != fix_id and any(x["fix_id"] == said for x in self.plan):
+            # The buyer's own words win over the model's pick (voice run, 12 Dec: "teesra fix" was sent as F4).
+            fix_id, corrected = said, f"The buyer asked for {said}, so {said} was proposed, not {fix_id}."
         fix = next((x for x in self.plan if x["fix_id"] == fix_id), None)
         if fix is None:
-            return {"ok": False, "error": f"There is no fix {fix_id}; the plan has F1 to F{len(self.plan)}."}
+            return {"ok": False, "error": f"There is no fix {fix_id}; the plan has "
+                                          f"{', '.join(x['fix_id'] for x in self.plan)}."}
         if not fix["actionable"]:
             return {"ok": False, "error": f"{fix['title']} is advice only: AdPilot cannot change placements, targeting "
                                           "or creatives; say so and suggest Ads Manager."}
@@ -868,7 +889,7 @@ class AgentTools:
         if r.get("ok"):
             fix["status"], fix["proposal_id"] = "proposed", r["proposal_id"]
             await self._hook("on_plan", self._plan_for_ui())
-        return {**r, "fix_id": fix["fix_id"]}
+        return {**r, "fix_id": fix["fix_id"], **({"fix_id_note": corrected} if corrected else {})}
 
     async def _propose_action_of(self, fix: an.Fix) -> dict:
         act = fix["action"]
@@ -902,12 +923,14 @@ class AgentTools:
                 done = [i for i in p.get("items", []) if i.get("result") == "done"]
                 if not done:
                     continue
-                changes.append({"time_ist": str(r.get("at_ist", ""))[11:16], "approved_by": r.get("actor") or "unknown",
+                changes.append({"time_ist": f"{str(r.get('at_ist', ''))[11:16]} IST",
+                                "approved_by": r.get("actor") or "unknown",
                                 "approved_with": p.get("approval_text", ""), "via": p.get("approval_source", ""),
                                 "kind": p.get("kind", "change"),
                                 "changes": [f"{i.get('action', '').lower()} {i.get('name', '')}" for i in done]})
             elif ev == "demo_reset":
-                changes.append({"time_ist": str(r.get("at_ist", ""))[11:16], "approved_by": "automatic demo reset",
+                changes.append({"time_ist": f"{str(r.get('at_ist', ''))[11:16]} IST",
+                                "approved_by": "automatic demo reset",
                                 "approved_with": "", "via": "page closed", "kind": "reset",
                                 "changes": [f"restore {n}" for n in (r.get("restored") or [])] or ["restore"]})
             elif ev == "approval_deny":
@@ -915,7 +938,8 @@ class AgentTools:
         return {"ok": True, "day": want.isoformat(), "changes": changes[-20:], "changes_total": len(changes),
                 "proposals_declined": denied,
                 "note": "Each change ran only after the named person approved it. approved_by is the signed-in user "
-                        "(in the voice demo, the operator name). Times are IST. If there are no changes, say so."}
+                        "(in the voice demo, the operator name). Times are IST. If there are no changes, say so.",
+                "next_step": OVERSIGHT_STEP}
 
     async def _ads_named(self, refs: list[str]) -> dict[str, list[str]]:
         """Which of these names are ads (creatives, e.g. "Video 07" / "WS-VID-07"), with the ad sets that ran them in
@@ -1141,6 +1165,17 @@ _ORDINALS = {"first": 1, "1st": 1, "pehla": 1, "pahla": 1, "pehle": 1, "pehli": 
              "fifth": 5, "5th": 5, "paanchva": 5, "panchva": 5, "पांचवां": 5, "पाँचवाँ": 5}
 
 
+_CREATIVE_KINDS = {"VID": "Video", "STA": "Static", "CAR": "Carousel", "UGC": "UGC", "REL": "Reel", "IMG": "Image",
+                   "DPA": "Catalog", "COL": "Collection", "CRT": "Creator"}
+_CREATIVE_ID_RE = re.compile(r"\b[A-Z]{2,4}-(" + "|".join(_CREATIVE_KINDS) + r")-(\d+)\b")
+
+
+def creative_display(text: str) -> str:
+    """Creative ids in user-facing text said as the plan and brief say them: "DIW-VID-07" -> "Video 07" (deployed
+    app, 12 Dec: the approval card read "Three ad sets on creative DIW-VID-07 fell to a ROAS of 0.70")."""
+    return _CREATIVE_ID_RE.sub(lambda m: f"{_CREATIVE_KINDS[m.group(1)]} {m.group(2)}", text or "")
+
+
 def _fix_id(raw: str) -> str:
     """"F3", "3", "fix 3", "third", "teesra", "तीसरा" -> "F3": an ordinal is the fix's number, never the position in a
     list read aloud (voice run, 12 Dec: a brief read F1, F2, F4, and "teesra fix" became F4)."""
@@ -1151,6 +1186,28 @@ def _fix_id(raw: str) -> str:
         if word in _ORDINALS:
             return f"F{_ORDINALS[word]}"
     return text.upper()
+
+
+# "pehle" is left out of what the buyer says: it is usually "before" ("pehle batao").
+_SAID_ORDINALS = {w: n for w, n in _ORDINALS.items() if w not in ("pehle", "पहले")}
+_FIX_WORD = r"(?:fix|fixes|wala|wale|waala|waale|wali|waali|one|item|वाला|वाले|वाली|फिक्स)"
+
+
+def _fix_said(text: str) -> str | None:
+    """The fix the buyer named in their own message ("teesra fix", "the third one", "F3", "fix number 3",
+    "तीसरा वाला"), or None when they named none or more than one."""
+    low = str(text or "").lower()
+    found = {int(m) for m in re.findall(r"\b(?:fix|f)\s*(?:no\.?|number|#)?\s*(\d)\b", low)}
+    found |= {int(m) for m in re.findall(r"(?:\bnumber|\bno\.|नंबर)\s*(\d)\b", low)}
+    words = re.split(r"[\s,.!?।]+", low)
+    for i, w in enumerate(words):
+        n = _SAID_ORDINALS.get(w)
+        if n is None:
+            continue
+        after = " ".join(words[i + 1:i + 3])
+        if re.match(rf"(?:\S+ )?{_FIX_WORD}(?:\s|$)", after) or (i > 0 and words[i - 1] == "the"):
+            found.add(n)
+    return f"F{found.pop()}" if len(found) == 1 else None
 
 
 def _is_fix_change(act: an.FixAction, p: Proposal, s: Settings) -> bool:
@@ -1522,7 +1579,7 @@ def _brief_for_ui(b: an.Brief) -> dict:
 
 def _fix_for_model(x: an.Fix) -> dict:
     return {"fix_id": x["fix_id"], "title": x["title"], "campaign": x["campaign_name"], "kind": x["kind"],
-            "actionable": x["actionable"], "impact_spoken": _spoken(x["impact_inr_per_day"]),
+            "can_do": x["actionable"], "impact_spoken": _spoken(x["impact_inr_per_day"]),
             "impact_formula": x["impact_formula"], "status": x["status"],
             **({"advice": x["advice"]} if x["advice"] else {})}
 

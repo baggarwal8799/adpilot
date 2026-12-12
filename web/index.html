@@ -27,11 +27,16 @@
     </ul>
   </header>
 
-  <p class="data-note" id="data-note">
-    <strong>Demo data.</strong> Ad performance is simulated: 180 days, 8 campaigns, no real spend. Dates move
-    forward each day, so the latest day is always yesterday. <span id="data-note-actions">Pause and resume never
-    touch live ads.</span> <span id="data-note-reset" hidden>Shared demo: when you close the page, any change you made is put back, so the next person starts fresh.</span>
-  </p>
+  <div class="data-note" id="data-note" role="note">
+    <p class="data-note-text" id="data-note-text">
+      <strong>Demo data.</strong> Simulated ad performance: 180 days, 8 campaigns, no real spend; dates roll forward,
+      so the latest day is always yesterday. <span id="data-note-actions">Pause and resume never touch live ads.</span>
+      <span id="data-note-reset" hidden>Shared demo: any change you made is put back when you close the page, so the next person starts fresh.</span>
+    </p>
+    <button type="button" class="data-note-close" id="data-note-close" aria-label="Hide the demo data note">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+    </button>
+  </div>
 
   <div class="banner" id="banner" role="alert" hidden>
     <p id="banner-text"></p>
@@ -79,7 +84,31 @@
       </div>
     </section>
 
-    <section class="pane pane-work" aria-label="Diagnosis and approval">
+    <section class="pane pane-work" aria-label="Approval, fix plan and diagnosis">
+      <article class="approval" id="approval" data-state="NONE" aria-labelledby="approval-title">
+        <div class="approval-head">
+          <div class="approval-status" aria-live="polite" aria-atomic="true">
+            <span class="stamp" id="approval-stamp"></span>
+            <h2 id="approval-title">Nothing to approve</h2>
+          </div>
+          <div class="approval-timer" id="approval-timer"></div>
+        </div>
+        <div class="approval-body" id="approval-body">
+          <p class="empty">When AdPilot proposes a change, it waits here for your yes or no.</p>
+        </div>
+      </article>
+
+      <article class="card plan" id="plan" aria-labelledby="plan-title" hidden>
+        <div class="card-head">
+          <h2 id="plan-title">Fix plan</h2>
+          <span class="card-aside" id="plan-aside"></span>
+        </div>
+        <div class="card-body" id="plan-body">
+          <div id="plan-brief"></div>
+          <div id="plan-list"></div>
+        </div>
+      </article>
+
       <article class="card findings" id="findings" aria-labelledby="findings-title">
         <div class="card-head">
           <h2 id="findings-title">Diagnosis</h2>
@@ -108,29 +137,7 @@
         </div>
       </article>
 
-      <article class="card plan" id="plan" aria-labelledby="plan-title" hidden>
-        <div class="card-head">
-          <h2 id="plan-title">Fix plan</h2>
-          <span class="card-aside" id="plan-aside"></span>
-        </div>
-        <div class="card-body" id="plan-body">
-          <div id="plan-brief"></div>
-          <div id="plan-list"></div>
-        </div>
-      </article>
 
-      <article class="approval" id="approval" data-state="NONE" aria-labelledby="approval-title">
-        <div class="approval-head">
-          <div class="approval-status" aria-live="polite" aria-atomic="true">
-            <span class="stamp" id="approval-stamp"></span>
-            <h2 id="approval-title">Nothing to approve</h2>
-          </div>
-          <div class="approval-timer" id="approval-timer"></div>
-        </div>
-        <div class="approval-body" id="approval-body">
-          <p class="empty">When AdPilot proposes a change, it waits here for your yes or no.</p>
-        </div>
-      </article>
     </section>
 
     <aside class="pane pane-side" aria-label="Measurements and action log">

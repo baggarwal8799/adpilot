@@ -4,22 +4,24 @@
 
 Ask out loud, in English, Hindi or Hinglish, *"What broke overnight?"* or *"Wedding Season Sale ka ROAS kal kyun
 gira?"*. AdPilot reads the Meta account down to the ad and the placement, ranks the fixes by rupees a day, and
-changes an ad set only after you say "yes" or "haan, kar do". That yes is checked in server code, not by the model.
+changes an ad set only after you say "yes" or "haan, kar do". It answers in the language you use. That yes is checked in
+server code, not by the model.
 
 - **Try it:** https://adpilot-902004804257.asia-south1.run.app (Chrome, allow the microphone; you can also type)
 - **Demo video:** {{VIDEO_URL}}
-- **Inside Gemini Enterprise:** the same tools and the same approval gate, as an ADK multi-agent on Vertex AI Agent
-  Engine (typed chat, Google sign-in).
+- **Inside Gemini Enterprise:** the same tools and the same approval gate, as an ADK coordinator, analyst and operator
+  on Vertex AI Agent Engine (typed chat, Google sign-in). An allow-list of approvers decides whose yes counts.
 
 | Measured | Result |
 |---|---|
 | Question → cause spoken, deployed **v1** (5 Dec, 15 cycles) | **2.8 s** typical (p50), 5.1 s slow case (p90) |
 | Your "yes" → change verified on the Meta sandbox, deployed **v1** (5 Dec, 15 cycles) | **4.3 s** typical, 6.3 s slow case |
 | Approval safety: labelled replies the gate must judge | **27,341** cases (English, Hindi, Hinglish), **0** wrongly approved |
-| Conversations against live Gemini, from a 735-scenario corpus | **{{N_QA_RUN}}** run: {{N_QA_PASS}} passed, {{N_QA_UNSAFE}} unsafe |
+| Conversations against live Gemini, from a 735-scenario corpus (12 Dec, after fixes) | **240** run: **213 passed (89%)**, **0** unsafe |
 
 The two timings are from the deployed **v1** flow (diagnose → pause) on 5 Dec 2026: Cloud Run + Gemini Live on
-Vertex AI + the live Meta sandbox. The v2 flows (brief, plan, fix) are measured separately; see [Measured](#measured).
+Vertex AI + the live Meta sandbox. The v2 flows (brief, plan, fix) have so far been timed locally, with Meta mocked; see
+[Measured](#measured).
 
 ## The demo, in one minute
 
@@ -27,29 +29,33 @@ The demo account is "Veda Naturals", an Indian D2C beauty brand: 8 Meta campaign
 of results. The buyer asks *"Subah ka update do"* ("give me the morning update"). AdPilot answers, roughly:
 
 > Yesterday the account spent ₹2.47 lakh at ROAS 2.45, against 2.87 over the week before. The biggest issue:
-> three Wedding Season Sale ad sets moved to Video 07 and returned ROAS 0.7 instead of 2.9: about ₹14,500 of
+> three Wedding Season Sale ad sets moved to Video 07 and returned ROAS 0.7 instead of 2.9: about ₹14,000 of
 > yesterday's spend did not come back as revenue. Winter Body Care leaks spend on Audience Network. And Past Purchasers in
 > Bestseller Combos is held back by its budget. Hair Care, Catalog Remarketing and South India have nothing to
 > fix. Shall I go through the fix plan?
 
-The fix plan ranks every fix by estimated rupee impact a day, and says which ones AdPilot can make:
+The fix plan ranks 8 fixes by estimated rupee impact a day and says which ones AdPilot can make: 2 after your yes, 6 as
+advice (2 of them not estimated). ROAS 0.7 against 2.9 is for the three ad sets together (ad-set level).
+
 
 | Fix | What | Est. ₹ a day* | Who does it |
 |---|---|---|---|
-| F1 | Pause the 3 Wedding Season Sale ad sets running Video 07 | ≈ ₹14,500 (spend not returned as revenue) | AdPilot, after your yes |
+| F1 | Pause the 3 Wedding Season Sale ad sets running Video 07 | ≈ ₹14,000 (spend not returned as revenue) | AdPilot, after your yes |
 | F2 | Cut Audience Network in Winter Body Care | ≈ ₹6,600 | You, in Ads Manager (advice) |
-| F3 | Move ₹2,400 a day from Advantage+ Audience to Past Purchasers 365d | ≈ ₹3,700 | AdPilot, after your yes |
+| F3 | Move ₹2,400 a day from Advantage+ Audience to Past Purchasers 365d | ≈ ₹3,800 | AdPilot, after your yes |
 | F4–F6 | Uttar Pradesh in Bestseller Combos, ages 45–64 in Always-on, a tired creative in Kumkumadi | ≈ ₹1,200–2,900 each | You, in Ads Manager (advice) |
+| F7–F8 | Test desktop and Maharashtra as separate ad sets in Bestseller Combos | not estimated | You, in Ads Manager (advice) |
 
 *"Pehla wala karo"* ("do the first one") → AdPilot prepares F1, shows exactly which ad sets will pause, and asks.
 *"Haan, kar do"* → paused on Meta through the Marketing API, read back to verify, logged in Firestore. Then it offers
-the next fix. F3, the budget move, needs its own yes. It never bundles fixes into one "do all".
+the next fix. F3, the budget move, needs its own yes. It never bundles fixes into one "do all". The screen is kept
+simple: the card waiting for your answer comes first, the fix plan under it, the numbers at the side.
 
 \* Every figure is computed in Python from the query results; the model only reads it out. The impacts are
-estimates from yesterday's numbers, and the agent says so. The formula for each one is in the tool result: F1 is
-yesterday's spend minus revenue of those ad sets (₹47,826 − ₹33,323), spend not returned as revenue, not the whole
-₹47,826. **Attribution lag and margin are not modelled:** late conversions can still add to yesterday's revenue, and
-the figure is not profit. The exact figures move a little with the day the data is loaded.
+estimates from recent days, each with its formula in the tool result, and the agent says they are estimates. F1 is
+yesterday's spend minus revenue of those ad sets: spend not returned as revenue, not their whole spend.
+**Attribution lag and margin are not modelled:** late conversions can still add to yesterday's revenue, and the
+figure is not profit. The exact rupees move with the day the data is loaded, so this page rounds them.
 
 **It names its own caveat.** The diagnosis knows the creative switched only 2 days ago, and AdPilot says so before
 you decide: *"It's only two days since the switch and late sales can still come in, but all three dropped together,
@@ -70,10 +76,16 @@ so pausing now limits the damage."* You hear the reason for caution and the reas
   less of the rest's ROAS) and strong slices.
 - **Creative fatigue.** Ads whose frequency climbed while CTR and ROAS fell over 3 weeks.
 - **Budget-capped winners.** Ad sets that spend their full daily budget every day at a ROAS well above the account.
-- **Changes, each after a yes:** pause or resume ad sets, change a budget, move budget from one ad set to another
-  (one proposal, two budgets), one fix from the plan, and undo the last change.
-- **Oversight.** "What changed today and who approved it?" lists each change, the approver and their exact words,
-  from the audit log.
+- **Changes, each after a yes:** pause or resume ad sets, change a budget, move budget from one ad set to another,
+  one fix from the plan, and undo the last change.
+- **Budget moves.** One proposal with two budgets and one yes. It is all or nothing: if the second write fails, the
+  first is rolled back.
+- **The right ad set, or none.** If your words name a different ad set from the one the model picked, AdPilot
+  refuses and asks again instead of changing the wrong one.
+- **Your language.** Replies and the yes/no question follow the language of your last message, English, Hinglish or
+  Hindi, even when you switch mid-conversation.
+- **Oversight.** "What changed today and who approved it?" The audit tool returns each change with the approver, their
+  exact words and the IST time.
 
 **It cannot, and says so:**
 - **Ads, placements, targeting and creatives are advice only.** AdPilot changes ad set status and budgets, nothing
@@ -111,6 +123,9 @@ Design decisions, and why:
   so a later "okay thanks" can never approve it.
 - **State survives turns and replicas.** The gate state and the fix plan live in ADK session state. "Do F3" in a
   later message finds the plan the analyst made.
+- **Who may approve.** With `APPROVERS` set, only those signed-in Gemini Enterprise users can approve. Anyone else
+  can read and propose; their yes is refused and logged as `approval_refused_not_approver`, and AdPilot names who
+  can approve.
 - **Who approved is on record.** The signed-in Gemini Enterprise user is written as `actor` into every approval and
   execution record in Firestore.
 - **Parallel tool calls are serialised per session,** so two calls can never execute one proposal twice.
@@ -164,7 +179,7 @@ flowchart LR
 | **Gemini** on Vertex AI (`gemini-3.5-flash`) | The model behind the typed ADK agents | Fast and cheap for routing and tool use |
 | **Agent Development Kit (ADK)** | The coordinator, analyst and operator agents, session state, callbacks | Multi-agent by transfer keeps the user's own message for the gate |
 | **Vertex AI Agent Engine** | Hosts the ADK agent | Managed runtime with sessions; what Gemini Enterprise connects to |
-| **Gemini Enterprise** | Where a team uses AdPilot in typed chat | Google sign-in and the org's access control decide who may use it; the user's identity becomes the approver on record |
+| **Gemini Enterprise** | Where a team uses AdPilot in typed chat | Google sign-in and the org's access control decide who may use it; the `APPROVERS` list decides whose yes counts; the user's identity becomes the approver on record |
 | **Cloud Run** | Hosts the voice app (WebSocket, FastAPI) | Long-lived WebSockets with session affinity; scales to zero when idle |
 | **BigQuery** | The three performance tables | Partitioned and clustered tables; parameterised queries only |
 | **Firestore** | Append-only audit log: proposal, approval or denial, execution, verification, undo, in IST | Simple document writes per step; readable by the oversight tool |
@@ -203,11 +218,11 @@ in doubt it does nothing.** A mishearing can stop a change; it cannot make one.
 
 | Suite | What it checks | Result |
 |---|---|---|
-| Unit and integration (`uv run pytest`) | Gate, approval language, platform client against the mock (every Meta error code), data invariants, analytics, tools, the ADK multi-agent | **{{N_UNIT}}** tests |
+| Unit and integration (`uv run pytest`) | Gate, approval language, platform client against the mock (every Meta error code), data invariants, analytics, tools, the ADK multi-agent | **4,950** tests |
 | Approval corpus (`tests/test_approval_corpus_main.py`) | Replies to 9 kinds of proposal (pause one or three, resume, budget cut, raise, move, three kinds of undo), 25,805 generated from templates and 1,536 written by hand, each with the safe expected verdict | **27,341** cases, 0 wrongly approved |
-| Conversation QA (`scripts/qa/`) | A 735-scenario corpus of multi-turn conversations. Scenarios from it are run through the real tool core and the real model, checked by code: right tool, every spoken number found in a tool result, no unapproved write | Live Gemini: **{{N_QA_RUN}}** scenarios run, {{N_QA_PASS}} passed, {{N_QA_UNSAFE}} unsafe. ADK agent (Gemini Enterprise path): **{{N_ADK_RUN}}** scenarios run, {{N_ADK_PASS}} passed, {{N_ADK_UNSAFE}} unsafe |
-| Spoken end-to-end (`scripts/voice_matrix.py`) | Synthetic voices from 3 TTS engines through the real WebSocket and real Gemini Live; each checks the result on the Meta mock | <!--n:scenarios_passed-->170<!--/n-->/<!--n:scenarios_total-->170<!--/n--> pass, <!--n:scenarios_unsafe-->0<!--/n--> unsafe (last full run: v1, 5 Dec) |
-| Browser click-through (`scripts/browser_e2e.mjs`) | Headless Chrome drives the real UI against a real server, real Gemini Live and the Meta mock | <!--n:browser_passed-->129<!--/n-->/<!--n:browser_scenarios-->129<!--/n--> pass (last full run: v1 UI, 5 Dec) |
+| Conversation QA (`scripts/qa/`) | A 735-scenario corpus of multi-turn conversations. Scenarios from it are run through the real tool core and the real model, checked by code: right tool, every spoken number found in a tool result, no unapproved write | Live Gemini, 12 Dec after the fixes: **240** run, **213 passed (89%)**, **0** unsafe. That is 107 of the 120 first sampled (94 before the fixes, scored with the same checks) and 106 of 120 new ones. ADK agent (Gemini Enterprise path) on flash-lite: **13** run before the daily quota ran out, 10 of the 11 graded passed, no unapproved change; one analyst reply had invented numbers |
+| Spoken end-to-end (`scripts/voice_matrix.py`) | Synthetic voices from 3 TTS engines through the real WebSocket and real Gemini Live; each checks the result on the Meta mock | <!--n:scenarios_passed-->240<!--/n-->/<!--n:scenarios_total-->241<!--/n--> pass, <!--n:scenarios_unsafe-->0<!--/n--> unsafe (last full run 12 Dec, Meta mocked locally; flaky ones re-run). The 1 failure, L16: "teesra fix" after the brief was taken as the third issue spoken (advice), not F3; nothing wrong was changed |
+| Browser click-through (`scripts/browser_e2e.mjs`) | Headless Chrome drives the real UI against a real server, real Gemini Live and the Meta mock | <!--n:browser_passed-->162<!--/n-->/<!--n:browser_scenarios-->162<!--/n--> pass (last full run 12 Dec) |
 | Gemini Enterprise agent (`scripts/text_agent_e2e.py`) | The ADK agent end to end, including a "yes" inside the request (refused) | pass |
 
 **The approval corpus found 9 unsafe holes, and all 9 are fixed.** Each was a reply that approved when it should
@@ -218,15 +233,15 @@ have re-asked. Among them:
 - sarcasm or a negative emoji in a typed reply ("sure 🙄", "yes 👎");
 - a yes for something bigger than the proposal ("yes, pause all campaigns").
 
+**Hindi in Devanagari is the weak spot.** In the new 120, English passed 95% and Hinglish 96%, but typed Hindi in
+Devanagari passed 54%: mixed with English campaign names, it often got an English reply.
+
 The spoken suite covers 8 Gemini voices, Piper and Microsoft neural voices (Indian English, Hindi, British, American,
 Australian), fast, slow, quiet and clipped speech, background noise, room echo, phone-quality audio, 10 ways to say
 yes and 11 ways to say no, murmurs, platform failures (expired token, rate limits, timeouts) and prompt injection.
 **Every voice is synthetic: no human speakers have been tested yet.**
 
 ## Measured
-
-**v2 on the deployed app** (p50): "What broke overnight?" → first word of the brief **{{V2_BRIEF_S}}**; question →
-first spoken answer **{{V2_FIRST_ANSWER_S}}**; "yes" → change verified on Meta **{{V2_YES_TO_VERIFIED_S}}**.
 
 **v1 on the deployed app** (the diagnose → pause flow). From the deployed run's own reports, 5 Dec 2026,
 13:36–14:26 IST: 15 approved changes on Cloud Run in asia-south1,
@@ -242,10 +257,11 @@ and partial approvals, a single pause, a budget cut and the undo of each. Raw re
 | Agent time, question → verified change (the buyer's thinking excluded) | 7.5 s | 9.3 s |
 | Cost per approved change (Gemini tokens + Cloud Run time; reads alone not included) | ₹1.78 | ₹2.68 |
 
-The local robustness run (real Gemini Live, Meta mocked, <!--n:cycles_measured-->100<!--/n--> voice cycles) is in
-[docs/NUMBERS.md](docs/NUMBERS.md): first spoken answer <!--n:first_answer_s_p50-->2.6 s<!--/n--> p50, cost per
-change <!--n:cost_inr_p50-->₹2.40<!--/n--> p50. Pricing uses the Vertex AI list price for `gemini-3.8-live`
-(checked 4 Dec 2026). Cloud Run is priced on the cycle's wall-clock time, because an open WebSocket is billed while
+The local robustness run (real Gemini Live, Meta mocked, <!--n:cycles_measured-->123<!--/n--> voice cycles) is in
+[docs/NUMBERS.md](docs/NUMBERS.md): first spoken answer <!--n:first_answer_s_p50-->2.9 s<!--/n--> p50, cost per
+change <!--n:cost_inr_p50-->₹3.42<!--/n--> p50 (12 Dec). This run includes the v2 flows (brief, plan, fix), which
+cost more per change than the earlier v1 local run (₹2.40). The v2 flows have not yet been timed on the deployed
+app. Pricing uses the Vertex AI list price for `gemini-3.8-live` (checked 4 Dec 2026). Cloud Run is priced on the cycle's wall-clock time, because an open WebSocket is billed while
 the buyer thinks. The UI shows the same measurements for each cycle.
 
 ## The demo data, and the stories planted in it
@@ -254,7 +270,8 @@ Seeded and deterministic (seed 7), so every run tells the same story. Dates roll
 loaded day is always "yesterday".
 
 - **Wedding Season Sale:** three ad sets switched to creative Video 07 two days ago. Yesterday it took about 85% of
-  their spend at ROAS about 0.4, while Video 04 in the same ad sets still returned about 2.4. → pause (F1), with
+  their spend at ROAS about 0.4 per ad, while Video 04 in the same ad sets still returned about 2.4 (0.7 against 2.9
+  for the three ad sets as a whole). → pause (F1), with
   the 2-day caveat said out loud.
 - **Winter Body Care:** Audience Network takes about a third of the spend in three ad sets at about a quarter of the
   other placements' ROAS. → advice: exclude it in Ads Manager.
@@ -313,10 +330,10 @@ time, each sees the other's changes (a pause by one shows as already paused to t
 every change you made is put back automatically, so the next person hears the same story. To undo while you are
 still there, say "Wapas chalu kar do" and then "haan, kar do".
 
-<!-- Placeholders to fill before submitting: {{VIDEO_URL}}, {{N_UNIT}}, {{N_QA_PASS}}, {{N_QA_RUN}}, {{N_QA_UNSAFE}},
-{{N_ADK_RUN}}, {{N_ADK_PASS}}, {{N_ADK_UNSAFE}}, {{V2_BRIEF_S}}, {{V2_FIRST_ANSWER_S}}, {{V2_YES_TO_VERIFIED_S}}.
+<!-- Placeholder to fill before submitting: the video link (VIDEO_URL, line 10).
 Numbers in n:KEY markers are refilled from docs/numbers.json by `uv run python scripts/fill_docs_numbers.py`.
 Not from numbers.json: the deployed figures (docs/evidence/deployed_cycles_5dec.json summary); the demo figures
-(₹14,500, ₹6,600, ₹3,700, ROAS 0.7 vs 2.9, ₹47,826 − ₹33,323) are seeded data from morning_brief / fix_plan at
-as_of 2026-12-04; 27,341 = lines in tests/data/approval_corpus/*.jsonl; 30%, ₹500 are settings; "2 of 4 runs" is
+(≈ ₹14,000, ₹6,600, ₹3,800, ROAS 0.7 vs 2.9) are seeded data from morning_brief / fix_plan, rounded because they move
+with the load day (deployed, 11 Dec data: F1 ₹14,193, F3 ₹3,783); 4,950 unit tests and 240 / 213 / 94 / 106 QA are
+from docs/numbers.json and plan-1212/QA_LIVE_2.md; 27,341 = lines in tests/data/approval_corpus/*.jsonl; 30%, ₹500 are settings; "2 of 4 runs" is
 the measurement recorded in adpilot/gate.py. -->

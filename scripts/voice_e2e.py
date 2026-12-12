@@ -88,10 +88,14 @@ class Run:
         await self.ws.send(json.dumps({"type": "approve", "proposal_id": p["proposal"]["id"], "approve": approve}))
         await self._wait_turns_settle(start_turns, 2.5)
 
-    async def _wait_turns_settle(self, start_turns: int, settle_s: float) -> None:
+    async def _wait_turns_settle(self, start_turns: int, settle_s: float, start_idx: int | None = None) -> None:
         """Wait until the agent has finished: at least one turn, no tool still running, the last event after the
-        last tool result is a turn_complete, and nothing new for settle_s. Bounded by MAX_TURN_WAIT_S."""
-        start_idx = len(self.msgs)
+        last tool result is a turn_complete, and nothing new for settle_s. Bounded by MAX_TURN_WAIT_S.
+
+        start_idx: where this utterance's messages begin. Pass the index from BEFORE the clip was streamed: with a
+        long clip the agent may call a tool while the buyer is still talking, and a tool call missed here let the
+        wait end mid-answer (voice matrix L09, 12 Dec: "What should I fix first? Give me the priorities.")."""
+        start_idx = len(self.msgs) if start_idx is None else start_idx
         deadline = time.monotonic() + MAX_TURN_WAIT_S
         quiet_since, seen = time.monotonic(), len(self.msgs)
         for _ in range(MAX_LOOPS):
@@ -113,7 +117,10 @@ class Run:
             last_said = max((i for i, m in enumerate(new) if m.get("type") == "transcript" and m.get("role") == "agent"),
                             default=-1)
             spoke_after = last_said > last_tool and any(m.get("type") == "turn_complete" for m in new[last_said + 1:])
-            if (last_tool == -1 or spoke_after) and time.monotonic() - quiet_since >= settle_s:
+            # the agent is mid-answer: its last words are not final and no turn_complete followed them
+            mid_answer = last_said != -1 and not new[last_said].get("final") and not any(
+                m.get("type") == "turn_complete" for m in new[last_said + 1:])
+            if (last_tool == -1 or spoke_after) and not mid_answer and time.monotonic() - quiet_since >= settle_s:
                 return
 
     # helpers for checks

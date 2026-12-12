@@ -159,7 +159,25 @@ async def test_live_budgets_unavailable_plans_no_change(env):
     meta.list_ad_sets = broken
     r = await t.dispatch("fix_plan", {})
     assert r["ok"] and r["notes"] and "live budgets unavailable" in r["notes"][0]
-    assert all(not x["actionable"] for x in r["fixes"])  # nothing counts as ACTIVE: advice only, nothing to pause
+    assert all(not x["can_do"] for x in r["fixes"])  # nothing counts as ACTIVE: advice only, nothing to pause
+    # Deployed app, 12 Dec: the model called this a "temporary system error"; it is told what happened instead
+    assert r["next_step"].startswith("Meta could not be read just now, so the pause and budget fixes are hidden")
+    assert r["fixes"]  # the advice is kept
+    b = await t.dispatch("morning_brief", {})
+    assert b["next_step"] == r["next_step"]
+
+
+async def test_plan_and_brief_say_which_fixes_adpilot_can_do(env):
+    """Deployed app, 12 Dec: with F3 a budget move the model said budget shifts "can be managed in Ads Manager"."""
+    t, *_ = env
+    r = await t.dispatch("fix_plan", {})
+    can = {x["fix_id"]: x["can_do"] for x in r["fixes"]}
+    assert can["F1"] and can["F3"] and not can["F2"] and "actionable" not in r["fixes"][0]
+    assert "Never say a budget move must be done in Ads Manager" in r["next_step"]
+    b = await t.dispatch("morning_brief", {})
+    items = [*b["issues"], *b["opportunities"]]
+    assert all(i["can_do"] == (i["fix_id"] in {k for k, v in can.items() if v}) for i in items)
+    assert any(i["can_do"] for i in items) and "can_do=true" in b["next_step"]
 
 
 async def test_a_budget_move_asked_by_name_is_the_plan_fix_and_its_chip_follows_it_to_done(env):
@@ -231,3 +249,32 @@ async def test_an_ordinal_is_the_fix_number_not_the_position_read_aloud(env, sai
     await t.dispatch("fix_plan", {})
     r = await t.dispatch("propose_fix", {"fix_id": said})
     assert r["ok"] and r["fix_id"] == "F3" and r["kind"] == "budget_shift", r  # F3 is the move; F4 is advice
+
+
+async def test_a_campaign_plan_keeps_the_account_plans_fix_ids(env):
+    """Voice run (12 Dec, L16 run 2): the Bestseller Combos plan called the account's F3 move "F1"."""
+    t, *_ = env
+    account = await t.dispatch("fix_plan", {})
+    ids = {(x["kind"], x["title"]): x["fix_id"] for x in account["fixes"]}
+    camp = await t.dispatch("fix_plan", {"campaign": "Bestseller Combos"})
+    assert camp["fixes"] and all(ids[(x["kind"], x["title"])] == x["fix_id"] for x in camp["fixes"])
+    move = next(x for x in camp["fixes"] if x["kind"] == "shift_budget")
+    assert move["fix_id"] == "F3"
+    r = await t.dispatch("propose_fix", {"fix_id": "F3"})  # the campaign plan is the current one: F3 is still the move
+    assert r["ok"] and r["kind"] == "budget_shift"
+    brief = await t.dispatch("morning_brief", {})
+    titles = {x["fix_id"]: x["title"] for x in account["fixes"]}
+    assert all(titles.get(i["fix_id"]) for i in [*brief["issues"], *brief["opportunities"]] if i["fix_id"])
+
+
+async def test_the_buyers_own_fix_number_wins_over_the_models(env):
+    """Voice run (12 Dec, L16 run 1): "Ab teesra fix bhi kar do" was sent as F4 (an advice fix)."""
+    t, *_ = env
+    await t.dispatch("fix_plan", {})
+    t.note_buyer_text("Ab teesra fix bhi kar do")
+    r = await t.dispatch("propose_fix", {"fix_id": "F4"})
+    assert r["ok"] and r["fix_id"] == "F3" and r["kind"] == "budget_shift"
+    assert r["fix_id_note"] == "The buyer asked for F3, so F3 was proposed, not F4."
+    t.note_buyer_text("haan, aur advice wala bhi")  # names no fix number: the model's pick stands
+    r = await t.dispatch("propose_fix", {"fix_id": "F4"})
+    assert not r["ok"] and "advice only" in r["error"]
