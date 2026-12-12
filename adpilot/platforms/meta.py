@@ -31,6 +31,8 @@ AUTH_CODES = {102, 104, 190}
 PERMISSION_CODES = {10} | set(range(200, 300))  # 200-299 are the permission family (294 = ads_management)
 RATE_LIMIT_CODES = {4, 17, 32, 613} | set(range(80000, 80015))  # 80000-80014: business use case limits
 SERVER_CODES = {1, 2}
+INVALID_PARAMETER_CODE = 100
+NONEXISTENT_OBJECT_SUBCODE = 33  # with code 100: the object does not exist or this token cannot see it
 # 613/1487632 is the hourly ad set budget-change cap: retrying within seconds cannot succeed.
 SLOW_RATE_LIMIT_SUBCODES = {1487632}
 # App, user and business-use-case limits are scores over minutes (the development tier blocks for minutes once
@@ -46,18 +48,19 @@ def classify(code: int | None, subcode: int | None, http_status: int, is_transie
         return "auth", False
     if code in PERMISSION_CODES:
         return "permission", False
-    if code == 100 and subcode == 33:
+    if code == INVALID_PARAMETER_CODE and subcode == NONEXISTENT_OBJECT_SUBCODE:
         return "not_found", False
     if code in RATE_LIMIT_CODES:
         return "rate_limit", code not in SLOW_RATE_LIMIT_CODES and subcode not in SLOW_RATE_LIMIT_SUBCODES
     if code in SERVER_CODES or http_status >= 500:
         return "server", True
-    if code == 100:
+    if code == INVALID_PARAMETER_CODE:
         return "invalid", is_transient
     return ("server", True) if is_transient else ("unknown", False)
 
 
 def _to_adobject(d: dict[str, Any]) -> AdObject:
+    """A Graph ad set dict as an AdObject (statuses other than ACTIVE/PAUSED become OTHER)."""
     raw = str(d.get("status", ""))
     status: Status = raw if raw in ("ACTIVE", "PAUSED") else "OTHER"  # type: ignore[assignment]
     budget = str(d.get("daily_budget") or "")
@@ -206,6 +209,7 @@ class MetaClient:
 
     async def _call(self, method: str, url: str, call: Call, *, params: dict[str, str] | None = None,
                     data: dict[str, str] | None = None) -> dict[str, Any]:
+        """One Graph request with the retry policy for its kind of call; returns the parsed JSON body."""
         async def attempt() -> dict[str, Any]:
             try:
                 response = await self._http.request(method, url, params=params, data=data)
@@ -217,6 +221,7 @@ class MetaClient:
         return await with_retries(attempt, call=call, sleep=self._sleep, delays=self._delays)
 
     def _parse(self, response: httpx.Response) -> dict[str, Any]:
+        """The JSON body of a successful response; a Graph error envelope or a non-JSON reply raises PlatformError."""
         try:
             body = response.json()
         except ValueError:
@@ -231,6 +236,7 @@ class MetaClient:
         return body
 
     def _error(self, http_status: int, err: dict[str, Any]) -> PlatformError:
+        """A PlatformError from Graph's {"error": {...}} envelope, classified by code (the token is redacted)."""
         code = err.get("code") if isinstance(err.get("code"), int) else None
         subcode = err.get("error_subcode") if isinstance(err.get("error_subcode"), int) else None
         kind, transient = classify(code, subcode, http_status, err.get("is_transient") is True)

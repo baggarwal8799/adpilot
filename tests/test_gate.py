@@ -46,7 +46,7 @@ async def test_happy_path_pause_three(env):
     assert p.state == "DONE"
     assert all(meta.objects[i].status == "PAUSED" for i in "123")
     assert [i.result for i in p.items] == ["done"] * 3
-    events = [json.loads(l)["event"] for l in audit.read_text().splitlines()]
+    events = [json.loads(line)["event"] for line in audit.read_text().splitlines()]
     assert events[0] == "proposal_created" and "approval_affirm" in events and events[-1] == "execution_finished"
 
 
@@ -494,3 +494,21 @@ async def test_execute_after_a_no_tells_the_agent_to_correct_itself(env):
     with pytest.raises(GateError, match="correct that first"):
         await gate.execute(p.id)
     assert (await meta.get_ad_set("1")).status == "ACTIVE"
+
+
+@pytest.mark.parametrize("reply", ["wait, show me the other campaign and pause that instead",
+                                   "ruko, batao aur kuch aur karo",
+                                   "ruko, pehle batao kya Hair Care ka budget badha dein",
+                                   "ruko, kya ❌", "wait, what? 👎"])
+async def test_a_wait_carrying_another_request_closes_and_a_later_yes_runs_nothing(env, reply):
+    """Review 2 (12 Dec): these were held open as questions, so a bare "yes" 30 s later paused all three."""
+    gate, meta, clock, _ = env
+    p = await gate.propose(specs("1", "2", "3"), "culprits")
+    clock.t += 5
+    await gate.record_user_utterance(reply, source="text", started_at=clock.t)
+    assert gate.proposals[p.id].state == "DENIED"
+    clock.t += 30
+    await gate.record_user_utterance("yes", source="text", started_at=clock.t)
+    with pytest.raises(GateError):
+        await gate.execute(p.id)
+    assert not [c for c in meta.calls if c[0] == "write"]

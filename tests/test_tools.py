@@ -1,16 +1,16 @@
 """AgentTools over real generated data (SQLite) and fake platforms built from the same catalog."""
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
 
 from adpilot.audit import AuditLog
 from adpilot.config import Settings
-from adpilot.data.catalog import catalog_from_scenario
-from adpilot.data.simulate import generate_rows
-from adpilot.data.store import PerformanceStore, load_sqlite
+from adpilot.data.catalog import catalog_from_scenario, creative_label
+from adpilot.data.store import PerformanceStore
 from adpilot.gate import ActionGate
 from adpilot.tools import SCENARIO, AgentTools, _whole_rupees_toward
-from tests.fakes import FakePlatform, adset, say
+from tests.fakes import load_scenario_db, meta_for, say
 
 AS_OF = date(2026, 12, 6)
 CULPRITS = {"WS | Women 25-44 | Metros | Video 07", "WS | Men 25-44 | Metros | Video 07", "WS | Lookalike 1% Buyers | Video 07"}
@@ -40,13 +40,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("AUDIT_PATH", str(tmp_path / "audit.jsonl"))
     monkeypatch.setenv("AS_OF", AS_OF.isoformat())
     s = Settings()
-    cat = catalog_from_scenario(SCENARIO)
-    load_sqlite(generate_rows(cat, AS_OF), s.sqlite_path)
-    meta = FakePlatform("meta", [adset(a["id"], a["name"], budget=a["daily_budget_minor"], campaign=c["id"])
-                                 for c in cat["meta"]["campaigns"] for a in c["adsets"]])
-    gads = FakePlatform("google_ads", [adset(g["id"], g["name"], budget=None, campaign=c["id"], platform="google_ads")
-                                       for c in cat["google_ads"]["campaigns"] for g in c["ad_groups"]])
-    plats = {"meta": meta, "google_ads": gads}
+    cat = load_scenario_db(s.sqlite_path, AS_OF)
+    meta = meta_for(cat)
+    plats = {"meta": meta}
     gate = ActionGate(plats, AuditLog(s), s, sleep=no_sleep)
     hooks = Hooks()
     t = AgentTools(s, PerformanceStore(s), plats, gate, cat, hooks={"session": hooks})
@@ -57,7 +53,12 @@ async def test_declarations_match_dispatch(env):
     t, *_ = env
     names = {d.name for d in t.declarations()}
     assert names == {"list_campaigns", "get_performance", "diagnose_roas_change", "get_ad_set_status",
-                     "propose_action", "execute_approved_action", "propose_undo", "recent_changes"}
+                     "propose_action", "execute_approved_action", "propose_undo", "recent_changes", "drill_down",
+                     "get_breakdown", "find_creative_fatigue", "find_budget_winners", "morning_brief", "fix_plan",
+                     "propose_budget_shift", "propose_fix"}
+    for name in names:  # every declared tool is dispatched (an unknown name says so)
+        r = await t.dispatch(name, {"__probe__": 1})
+        assert r.get("error") != f"Unknown tool {name}.", name
 
 
 async def test_diagnose_names_culprits_and_hooks_ui(env):
@@ -87,8 +88,6 @@ async def test_old_campaign_name_answers_with_the_new_one(env, old_name):
     r = await t.dispatch("diagnose_roas_change", {"campaign": old_name, "day": "yesterday"})
     assert r["ok"] and r["campaign_name"] == "Wedding Season Sale", r
     assert {a["name"] for a in r["recommended_actions"]} == CULPRITS
-    r = await t.dispatch("get_performance", {"campaign": "Search Diwali Gifting", "period": "yesterday"})
-    assert r["ok"] and r["campaign"] == "Search - Wedding Gifting", r
     listed = await t.dispatch("list_campaigns", {})
     # older names appear only as also_called, so the model can match "Diwali Sale" but answers with the current name
     assert all("Diwali" not in c["name"] for c in listed["campaigns"])
@@ -97,12 +96,10 @@ async def test_old_campaign_name_answers_with_the_new_one(env, old_name):
 
 def test_catalog_seeded_without_aliases_gets_them_from_the_scenario():
     cat = catalog_from_scenario(SCENARIO)
-    for p in ("meta", "google_ads"):
-        for c in cat[p]["campaigns"]:
-            c.pop("aliases", None)
+    for c in cat["meta"]["campaigns"]:
+        c.pop("aliases", None)
     refs = {c["name"]: c.get("aliases") for c in AgentTools._index_campaigns(cat)}
     assert refs["Wedding Season Sale"] == ["Diwali Sale", "Diwali", "Year-End Sale", "Year End"]
-    assert refs["Search - Wedding Gifting"] == ["Search - Diwali Gifting", "Search - Year-End Gifting"]
     assert refs["Always-on Prospecting"] is None
 
 
@@ -178,11 +175,13 @@ def test_whole_rupees_toward_never_exceeds_requested_change():
     assert _whole_rupees_toward(51500, 30) == 66900  # ₹515 +30% → ₹669, not ₹670 (+30.1%)
 
 
-async def test_google_ad_group_budget_refused(env):
-    t, *_ = env
-    g = next(o for o in t.objects.values() if o["platform"] == "google_ads")
-    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [g["id"]], "reason": "x", "budget_change_pct": -10})
-    assert not p["ok"]
+async def test_budget_refused_for_an_ad_set_without_its_own_budget(env):
+    """An ad set in a campaign-budget (CBO) campaign has no daily budget of its own to change."""
+    t, meta, _ = env
+    o = next(iter(meta.objects.values()))
+    meta.objects[o.id] = replace(o, daily_budget_minor=None)
+    p = await t.dispatch("propose_action", {"action": "SET_BUDGET", "ad_set_ids": [o.id], "reason": "x", "budget_change_pct": -10})
+    assert not p["ok"] and "no daily budget of its own" in p["error"]
 
 
 async def test_bad_args_and_unknown_tool(env):
@@ -233,7 +232,7 @@ async def test_diagnosis_gives_the_days_on_the_new_creative_to_speak(env):
 async def test_diagnosis_creates_the_pause_proposal_itself_and_changes_nothing(env):
     t, meta, hooks = env
     r = await t.dispatch("diagnose_roas_change", {"campaign": "wedding season sale", "day": "yesterday"})
-    assert r["proposal"]["proposal_id"] and "Do NOT call propose_action" in r["next_step"]
+    assert r["proposal"]["proposal_id"] and "Do NOT propose it again" in r["next_step"]
     assert {i["name"] for i in r["proposal"]["items"]} == CULPRITS
     assert t.gate.current().state == "PENDING"
     assert not [c for c in meta.calls if c[0] == "write"]
@@ -251,7 +250,7 @@ async def test_diagnosis_survives_a_failed_read_while_proposing(env):
         return await orig(i)
     meta.get_ad_set = flaky
     r = await t.dispatch("diagnose_roas_change", {"campaign": "wedding season sale", "day": "yesterday"})
-    assert r["ok"] and "proposal" not in r and "propose_action" in r["next_step"]
+    assert r["ok"] and "proposal" not in r and "make the pause proposal" in r["next_step"]
 
 
 async def test_list_campaigns_shows_older_names(env):
@@ -279,71 +278,11 @@ async def test_rolling_dates_demo_still_works_days_after_the_load(env, monkeypat
     assert perf["ok"] and perf["end"] == str(later - timedelta(days=1))
 
 
-@pytest.fixture
-def meta_only(env):
-    """Google Ads switched off (as on the deployed app): the catalog still has the Google campaigns."""
-    t, meta, hooks = env
-    plats = {"meta": meta}
-    t2 = AgentTools(t.s, t.store, plats, ActionGate(plats, t.gate.audit, t.s, sleep=no_sleep), t.catalog,
-                    hooks={"session": hooks})
-    return t2, meta
-
-
-async def test_google_off_campaigns_are_left_out(meta_only):
-    """The Meta-only demo shows Meta only: Google campaigns are not listed, and naming one says it is not connected."""
-    t, _ = meta_only
-    camps = (await t.list_campaigns())["campaigns"]
-    assert camps and all(c["platform"] == "meta" for c in camps)
-    assert all(not c.get("reporting_only") for c in camps if c["name"] == "Wedding Season Sale")
-    g = t.offline_campaigns[0]
-    r = await t.diagnose_roas_change(g["name"])
-    assert not r["ok"] and "Google Ads campaign, and Google Ads is not connected in this demo" in r["error"]
-    r = await t.get_performance(g["name"])
-    assert not r["ok"] and "not connected" in r["error"]
-
-
-async def test_google_off_rows_are_hidden_from_the_account_overview(tmp_path, monkeypatch):
-    from adpilot.data.store import PerformanceStore
-    from datetime import date
-    monkeypatch.setenv("GOOGLE_ADS_ENABLED", "false")
-    s = Settings()
-    if s.data_backend != "sqlite":
-        pytest.skip("sqlite only")
-    store = PerformanceStore(s)
-    rows = await store.fetch_rows(date(2000, 1, 1), date(2100, 1, 1))
-    assert rows and all(r["platform"] == "meta" for r in rows)
-    assert await store.fetch_rows(date(2000, 1, 1), date(2100, 1, 1), platform="google_ads") == []
-
-
-async def test_google_off_status_is_not_connected_not_an_error(meta_only):
-    """Seen live 5 Dec: "Search - Brand ... status abhi available nahi hai, error dikha raha hai"."""
-    t, _ = meta_only
-    g = next(o for o in t.objects.values() if o["platform"] == "google_ads")
-    r = await t.get_ad_set_status([g["id"]])
-    assert r["ok"] and r["ad_sets"][0]["status"] == "NOT_CONNECTED"
-    assert "not an error" in r["note"]
-
-
-async def test_google_off_propose_says_not_connected(meta_only):
-    t, _ = meta_only
-    g = next(o for o in t.objects.values() if o["platform"] == "google_ads")
-    r = await t.propose_action("PAUSE", [g["id"]], "test")
-    assert not r["ok"] and "not connected" in r["error"]
-
-
 async def test_status_note_only_when_not_connected(env):
     t, _, _ = env
     a = next(o for o in t.objects.values() if o["platform"] == "meta" and not o.get("reporting_only"))
     r = await t.get_ad_set_status([a["id"]])
     assert "note" not in r and r["ad_sets"][0]["status"] == "ACTIVE"
-
-
-async def test_google_off_pause_names_google_ads_as_not_connected(meta_only):
-    """5 Dec wide run: with Google Ads off the agent said 'not connected to the ad platform' without naming it."""
-    t, _ = meta_only
-    gid = next(o["id"] for o in t.objects.values() if o["platform"] == "google_ads")
-    r = await t.propose_action("PAUSE", [gid], "test")
-    assert not r["ok"] and "Google Ads is not connected in this demo" in r["error"]
 
 
 async def test_raising_budget_on_ad_sets_losing_money_warns_but_still_proposes(env):
@@ -392,7 +331,7 @@ async def test_performance_answers_ad_level_questions(env):
     """Live, 5 Dec: "which ad performs best?" got "I can't pull ad-level data". Each row carries the ad's creative."""
     t, *_ = env
     r = await t.dispatch("get_performance", {"campaign": "Wedding Season Sale", "period": "last 30 days"})
-    assert r["ok"] and r["ads"] and "ads_note" in r
+    assert r["ok"] and r["ads"] and "each ad set runs 2-4 ads" in r["ads_note"]
     names = {a["ad"] for a in r["ads"]}
     assert "Video 07" in names
     v7 = next(a for a in r["ads"] if a["ad"] == "Video 07")
@@ -402,13 +341,17 @@ async def test_performance_answers_ad_level_questions(env):
 
 
 def test_ad_names_are_spoken_names():
-    from adpilot.tools import _ad_name, _by_ad
-    assert _ad_name("WS-VID-07") == "Video 07" and _ad_name("CR-DPA-01") == "Catalog ad 01" and _ad_name("odd") == "odd"
-    rows = [{"creative_id": None, "campaign_name": "G", "adset_name": "g", "spend": 5.0, "revenue": 9.0, "purchases": 1},
-            {"creative_id": "WS-VID-07", "campaign_name": "W", "adset_name": "a", "spend": 10.0, "revenue": 7.0, "purchases": 1},
-            {"creative_id": "WS-VID-07", "campaign_name": "W", "adset_name": "b", "spend": 10.0, "revenue": 7.0, "purchases": 2}]
+    from adpilot.tools import _by_ad
+    assert creative_label("WS-VID-07") == "Video 07" and creative_label("odd") == "odd"
+    rows = [{"creative_id": "WS-VID-07", "ad_name": "Video 07", "campaign_name": "W", "adset_name": "a", "spend": 10.0,
+             "revenue": 7.0, "purchases": 1},
+            {"creative_id": "WS-VID-07", "ad_name": "Video 07", "campaign_name": "W", "adset_name": "b", "spend": 10.0,
+             "revenue": 7.0, "purchases": 2},
+            {"creative_id": "WS-VID-04", "ad_name": "Video 04", "campaign_name": "W", "adset_name": "a", "spend": 30.0,
+             "revenue": 90.0, "purchases": 5}]
     out = _by_ad(rows)
-    assert len(out) == 1 and out[0]["roas"] == 0.7 and out[0]["purchases"] == 3 and out[0]["ad_sets"] == ["a", "b"]
+    assert [a["ad"] for a in out] == ["Video 04", "Video 07"]  # spend desc, grouped by creative across ad sets
+    assert out[1]["roas"] == 0.7 and out[1]["purchases"] == 3 and out[1]["ad_sets"] == ["a", "b"]
 
 
 @pytest.mark.parametrize("ref", ["Video 07", "WS-VID-07", "video07"])

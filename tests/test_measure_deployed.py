@@ -1,6 +1,5 @@
 """scripts/measure_deployed.py: argument checks, passcode redaction, metrics picking, and a whole run against a
 fake /ws server that speaks the voice app's protocol (no Gemini, no network)."""
-import asyncio
 import json
 import sys
 from pathlib import Path
@@ -121,7 +120,8 @@ class FakeVoiceApp:
         if conn == 2:
             await say("Sorry, which campaign?")
         elif n == 1:
-            await say("Shall I pause these 3 ad sets?", before=tool + [
+            await say("Shall I pause these 3 ad sets?", before=[
+                *tool,
                 {"type": "proposal", "proposal": {"id": "p1", "kind": "action", "state": "PENDING", "items": [{}, {}, {}]}},
                 {"type": "metrics", "partial": True, "report": _report("c1", None)}])
         elif n == 2:

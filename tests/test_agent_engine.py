@@ -1,6 +1,8 @@
-"""The ADK agent's tool wrappers: per-session locking, per-event-loop clients, and the audit session id."""
+"""The ADK agent: its coordinator / analyst / operator structure, and the tool wrappers' per-session locking,
+per-event-loop clients, plan state and audit session id."""
 import asyncio
 import json
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -11,12 +13,11 @@ from google.genai import types
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent_engine"))
 
-from adpilot.config import Settings  # noqa: E402
-from adpilot.data.catalog import catalog_from_scenario  # noqa: E402
-from adpilot.data.simulate import generate_rows  # noqa: E402
-from adpilot.data.store import PerformanceStore, load_sqlite  # noqa: E402
-from adpilot.tools import SCENARIO  # noqa: E402
-from tests.fakes import FakePlatform, adset  # noqa: E402
+from google.adk.tools.agent_tool import AgentTool
+
+from adpilot.config import Settings
+from adpilot.data.store import PerformanceStore
+from tests.fakes import load_scenario_db, meta_for
 
 agent = pytest.importorskip("adpilot_agent.agent")
 
@@ -38,14 +39,11 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("AUDIT_PATH", str(tmp_path / "audit.jsonl"))
     monkeypatch.setenv("AS_OF", AS_OF.isoformat())
     s = Settings()
-    cat = catalog_from_scenario(SCENARIO)
-    load_sqlite(generate_rows(cat, AS_OF), s.sqlite_path)
+    cat = load_scenario_db(s.sqlite_path, AS_OF)
     made: list[dict] = []
 
     def make_platforms(_s):
-        meta = FakePlatform("meta", [adset(a["id"], a["name"], budget=a["daily_budget_minor"], campaign=c["id"])
-                                     for c in cat["meta"]["campaigns"] for a in c["adsets"]])
-        made.append({"meta": meta})
+        made.append({"meta": meta_for(cat)})
         return made[-1]
 
     monkeypatch.setattr(agent, "make_platforms", make_platforms)
@@ -131,15 +129,82 @@ async def test_yes_in_the_next_message_is_recorded_once_and_executes(engine):
     assert r["ok"], r
 
 
-async def test_diagnosis_made_proposal_cannot_be_approved_in_the_same_message(engine):
-    s, cat, made = engine
+async def test_the_analysts_diagnosis_never_proposes_and_the_operators_pause_waits_for_the_next_message(engine):
+    _, _, made = engine
     state: dict = {}
     text = "Find why the Wedding Season Sale ROAS dropped and pause them, yes I approve"
     r = await agent.diagnose_roas_change("Wedding Season Sale", tool_context=ctx(state, "inv-1", text))
-    assert r.get("proposal"), r
-    e = await agent.execute_approved_action(r["proposal"]["proposal_id"], tool_context=ctx(state, "inv-1", text))
+    assert r["ok"] and not r.get("proposal") and agent.STATE_KEY not in state
+    ids = [a["object_id"] for a in r["recommended_actions"]]
+    assert "transfer to the operator agent so it proposes PAUSE" in r["next_step"]
+    assert "yes/no" in r["next_step"] and all(i in r["next_step"] for i in ids)
+    # each cause's own spend and ROAS on the day, so no per-ad-set figure has to be made up (QA 12 Dec)
+    causes = {c["object_id"]: c for c in r["cause_ad_sets"]}
+    assert set(causes) == set(r["causes"]) and r["figures_day"]
+    assert all(c["spend_day"].startswith("₹") and isinstance(c["roas_day"], float) for c in causes.values())
+    p = await agent.propose_action("PAUSE", ids, "x", tool_context=ctx(state, "inv-1", text))  # after the transfer
+    e = await agent.execute_approved_action(p["proposal_id"], tool_context=ctx(state, "inv-1", text))
     assert not e["ok"]
     assert not [c for c in made[0]["meta"].calls if c[0] == "write"]
+
+
+def test_coordinator_routes_to_an_analyst_and_an_operator_by_transfer():
+    root = agent.root_agent
+    assert [a.name for a in root.sub_agents] == ["analyst", "operator"] and root.tools == []
+    tools = {a.name: {getattr(t, "__name__", type(t).__name__) for t in a.tools} for a in root.sub_agents}
+    writes = {"propose_action", "propose_budget_shift", "propose_fix", "execute_approved_action", "propose_undo"}
+    assert not tools["analyst"] & writes and writes <= tools["operator"]
+    assert {"drill_down", "get_breakdown", "find_creative_fatigue", "find_budget_winners", "morning_brief",
+            "fix_plan", "diagnose_roas_change", "recent_changes"} <= tools["analyst"]
+    assert not any(isinstance(t, AgentTool) for a in (root, *root.sub_agents) for t in a.tools)
+    agents = (root, *root.sub_agents)
+    assert len({id(a.model) for a in agents}) == 3  # a fresh model each: ADK binds a model to one agent's flow
+    for a in agents:
+        assert a.before_agent_callback is agent.record_reply
+        assert a.model.retry_options.attempts == 8 and "Meta" in a.description
+
+
+async def test_record_reply_judges_a_message_once_across_transfers(engine, monkeypatch):
+    _, cat, _ = engine
+    state: dict = {}
+    oid = _first_meta_adset(cat)
+    await agent.propose_action("PAUSE", [oid], "x", tool_context=ctx(state, "inv-1"))
+    heard: list[str] = []
+    real = agent.ActionGate.record_user_utterance
+
+    async def spy(self, text, **kw):
+        heard.append(text)
+        return await real(self, text, **kw)
+
+    monkeypatch.setattr(agent.ActionGate, "record_user_utterance", spy)
+    for _agent in ("adpilot", "operator"):  # the coordinator, then the operator it transfers to
+        await agent.record_reply(ctx(state, "inv-2", "yes"))
+    assert heard == ["yes"]
+
+
+async def test_the_plan_survives_from_the_analyst_to_the_operator(engine):
+    state: dict = {}
+    plan = await agent.fix_plan(tool_context=ctx(state, "inv-1", "what should I fix?"))
+    assert plan["ok"] and state[agent.PLAN_KEY]["fixes"][0]["fix_id"] == "F1"
+    same = await agent.propose_fix("F1", tool_context=ctx(state, "inv-2", "do F1, yes go ahead"))
+    assert same["ok"] and state[agent.PLAN_KEY]["fixes"][0]["status"] == "proposed"
+    e = await agent.execute_approved_action(same["proposal_id"], tool_context=ctx(state, "inv-2", "do F1, yes"))
+    assert not e["ok"] and "not seen this proposal" in e["error"]
+    await agent.record_reply(ctx(state, "inv-3", "yes"))
+    e = await agent.execute_approved_action(same["proposal_id"], tool_context=ctx(state, "inv-3", "yes"))
+    assert e["ok"] and e["state"] == "DONE" and state[agent.PLAN_KEY]["fixes"][0]["status"] == "done"
+
+
+async def test_budget_shift_through_the_operator_needs_its_own_yes(engine):
+    state: dict = {}
+    r = await agent.propose_budget_shift("Advantage+ Audience", "Past Purchasers", 2400,
+                                         tool_context=ctx(state, "inv-1", "move 2400, yes"))
+    assert r["ok"] and len(r["items"]) == 2
+    e = await agent.execute_approved_action(r["proposal_id"], tool_context=ctx(state, "inv-1", "move 2400, yes"))
+    assert not e["ok"]
+    await agent.record_reply(ctx(state, "inv-2", "yes, go ahead"))
+    e = await agent.execute_approved_action(r["proposal_id"], tool_context=ctx(state, "inv-2", "yes, go ahead"))
+    assert e["ok"] and e["state"] == "DONE"
 
 
 def _audit(s) -> list[dict]:
@@ -203,6 +268,65 @@ async def test_the_approval_names_whoever_said_yes(engine):
     assert actors["approval_affirm"] == actors["execution_started"] == actors["execution_finished"] == "b@x.example"
 
 
+def _approvers(monkeypatch, value: str) -> None:
+    monkeypatch.setenv("APPROVERS", value)
+    monkeypatch.setitem(agent._shared, "settings", Settings())
+
+
+async def test_a_signed_in_user_not_on_the_approver_list_can_propose_but_not_execute(engine, monkeypatch):
+    """APPROVERS set: a teammate can read and propose; their yes approves nothing and execute refuses, audited."""
+    s, cat, made = engine
+    _approvers(monkeypatch, " Lead@Brand.example , ops@brand.example")
+    state: dict = {}
+    oid = _first_meta_adset(cat)
+    intern = "intern@brand.example"
+    p = await agent.propose_action("PAUSE", [oid], "x", tool_context=_with_user(ctx(state, "inv-1"), intern))
+    assert p["ok"], p
+    line = "Only an approver can make this change; ask lead@brand.example to say yes."
+    assert p["approver_needed"] == line
+    await agent.record_reply(_with_user(ctx(state, "inv-2", "yes, pause it"), intern))
+    r = await agent.execute_approved_action(p["proposal_id"],
+                                            tool_context=_with_user(ctx(state, "inv-2", "yes, pause it"), intern))
+    assert not r["ok"] and r["error"].startswith(line)
+    assert not [c for c in made[0]["meta"].calls if c[0] == "write"]
+    recs = _audit(s)
+    refused = [x for x in recs if x["event"] == "approval_refused_not_approver"]
+    assert len(refused) == 1 and refused[0]["actor"] == intern and refused[0]["proposal_id"] == p["proposal_id"]
+    assert refused[0]["text"] == "yes, pause it" and refused[0]["session_id"] == "sess-42"
+    assert not [x for x in recs if x["event"] in ("approval_affirm", "execution_started")]
+    # the approver (any case) answers in the same session: their own yes approves and runs it, in their name
+    lead = "LEAD@brand.example"
+    await agent.record_reply(_with_user(ctx(state, "inv-3", "yes"), lead))
+    r = await agent.execute_approved_action(p["proposal_id"], tool_context=_with_user(ctx(state, "inv-3", "yes"), lead))
+    assert r["ok"], r
+    actors = {x["event"]: x["actor"] for x in _audit(s) if "actor" in x}
+    assert actors["approval_affirm"] == actors["execution_started"] == lead
+
+
+async def test_no_approver_list_keeps_anyone_signed_in_able_to_approve(engine, monkeypatch):
+    s, cat, _ = engine
+    _approvers(monkeypatch, "")
+    state: dict = {}
+    who = "anyone@brand.example"
+    p = await agent.propose_action("PAUSE", [_first_meta_adset(cat)], "x", tool_context=_with_user(ctx(state, "i1"), who))
+    assert p["ok"] and "approver_needed" not in p
+    r = await agent.execute_approved_action(p["proposal_id"], tool_context=_with_user(ctx(state, "i2", "yes"), who))
+    assert r["ok"], r
+
+
+def test_approvers_setting_parses_and_is_forwarded_on_deploy(monkeypatch):
+    monkeypatch.setenv("APPROVERS", "A@x.example, ,b@x.example,")
+    assert Settings().approvers == ("a@x.example", "b@x.example")
+    monkeypatch.delenv("APPROVERS")
+    assert Settings().approvers == ()
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "deploy_agent_engine3", Path(__file__).resolve().parent.parent / "scripts" / "deploy_agent_engine.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert "APPROVERS" in mod.PLAIN_ENV
+
+
 def test_text_model_location_reaches_the_model_client(monkeypatch):
     """TEXT_MODEL_LOCATION=global calls the text model on the global endpoint while the agent runs in us-central1."""
     import importlib
@@ -216,7 +340,7 @@ def test_text_model_location_reaches_the_model_client(monkeypatch):
     sys.modules.pop("adpilot_agent.agent", None)
     sys.modules.pop("adpilot_agent.agent", None)
     mod = importlib.import_module("adpilot_agent.agent")
-    assert mod.root_agent.model.client_kwargs == {"location": "global"}
+    assert all(a.model.client_kwargs == {"location": "global"} for a in (mod.root_agent, mod.analyst, mod.operator))
     monkeypatch.delenv("TEXT_MODEL_LOCATION")
     sys.modules.pop("adpilot_agent.agent", None)
     mod = importlib.import_module("adpilot_agent.agent")
@@ -232,3 +356,112 @@ def test_agent_deploy_forwards_text_model_location():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert "TEXT_MODEL_LOCATION" in mod.PLAIN_ENV
+
+
+# ------------------------------------------------------------------ the transfer walked with scripted models
+class _Scripted:
+    """Builds a BaseLlm whose replies come from `decide(request) -> list of parts`: no model call, the real ADK flow
+    (transfer, tool calls, callbacks, session state) around it."""
+
+    @staticmethod
+    def make(name: str, decide):
+        from google.adk.models.base_llm import BaseLlm
+        from google.adk.models.llm_response import LlmResponse
+
+        class ScriptedLlm(BaseLlm):
+            async def generate_content_async(self, llm_request, stream=False):
+                yield LlmResponse(content=types.Content(role="model", parts=decide(llm_request)))
+
+        return ScriptedLlm(model=name)
+
+
+def _call(name: str, **args) -> types.Part:
+    return types.Part(function_call=types.FunctionCall(name=name, args=args))
+
+
+def _last_response(req) -> str | None:
+    """The name of the function whose response ends the request, if any."""
+    parts = (req.contents[-1].parts or []) if req.contents else []
+    return next((p.function_response.name for p in parts if p.function_response), None)
+
+
+def _said_yes(req) -> bool:
+    """The buyer's latest own message (not ADK's "For context" notes) is a yes."""
+    texts = [p.text for c in req.contents if c.role == "user" for p in c.parts or []
+             if p.text and not p.text.startswith(("For context", "["))]
+    return bool(texts) and re.search(r"\byes\b", texts[-1].lower()) is not None
+
+
+async def test_analyst_hands_a_recommended_pause_to_the_operator_in_the_same_message_one_yes_runs_it(engine):
+    """ADK QA run, 12 Dec (G1): the analyst asked "Would you like me to pause...?" with no proposal behind it, so the
+    buyer had to say yes twice. Walked with scripted models: the analyst explains and transfers in the same message,
+    the operator proposes and asks once, and the buyer's single yes in the next message runs the pause."""
+    from google.adk.agents import Agent
+    from google.adk.runners import InMemoryRunner
+
+    _, cat, made = engine
+    seen: dict[str, list] = {"analyst": [], "operator": []}
+
+    def coordinator(req):
+        to = "operator" if _said_yes(req) else "analyst"
+        return [_call("transfer_to_agent", agent_name=to)]
+
+    def analyst(req):
+        seen["analyst"].append(_last_response(req))
+        if _last_response(req) == "diagnose_roas_change":
+            return [types.Part(text="Video 07 sank three ad sets yesterday."),
+                    _call("transfer_to_agent", agent_name="operator")]
+        return [_call("diagnose_roas_change", campaign="Wedding Season Sale")]
+
+    def operator(req):
+        last = _last_response(req)
+        seen["operator"].append(last)
+        history = str(req.contents)
+        if last == "propose_action":
+            resp = next(p.function_response.response for p in req.contents[-1].parts if p.function_response)
+            return [types.Part(text=resp["confirm_line"])]
+        if last == "execute_approved_action":
+            return [types.Part(text="Done: paused.")]
+        pid = [p.function_response.response.get("proposal_id") for c in req.contents for p in c.parts or []
+               if p.function_response and p.function_response.name == "propose_action"]
+        if pid and _said_yes(req):
+            return [_call("execute_approved_action", proposal_id=pid[-1])]
+        ids = sorted(set(re.findall(r"object_id['\"]?: ?['\"](\d+)", history)))
+        assert ids, "the analyst's diagnosis did not reach the operator"
+        return [_call("propose_action", action="PAUSE", ad_set_ids=ids, reason="Video 07 collapse")]
+
+    ana = Agent(name="analyst", model=_Scripted.make("analyst", analyst), instruction=agent.ANALYST_PROMPT,
+                description=agent.ANALYST_DESC, tools=list(agent.analyst.tools), before_agent_callback=agent.record_reply)
+    op = Agent(name="operator", model=_Scripted.make("operator", operator), instruction=agent.OPERATOR_PROMPT,
+               description=agent.OPERATOR_DESC, tools=list(agent.operator.tools),
+               before_agent_callback=agent.record_reply)
+    root = Agent(name="adpilot", model=_Scripted.make("adpilot", coordinator), instruction=agent.COORDINATOR_PROMPT,
+                 description="Meta ads co-pilot", sub_agents=[ana, op], before_agent_callback=agent.record_reply)
+    runner = InMemoryRunner(agent=root, app_name="adpilot-test")
+    session = await runner.session_service.create_session(app_name="adpilot-test", user_id="buyer@example.com")
+
+    async def say(text: str) -> list:
+        msg = types.Content(role="user", parts=[types.Part(text=text)])
+        return [e async for e in runner.run_async(user_id="buyer@example.com", session_id=session.id, new_message=msg)]
+
+    first = await say("Why did the Wedding Season Sale ROAS drop yesterday?")
+    spoken = [p.text for e in first if e.content for p in e.content.parts or [] if p.text]
+    assert spoken[-1] == "Shall I pause these three ad sets? Say yes to pause, or no to keep them running."
+    assert first[-1].author == "operator" and "propose_action" in seen["operator"]
+    assert not [c for c in made[-1]["meta"].calls if c[0] == "write"]  # nothing ran on the message that asked
+
+    second = await say("yes, pause them")
+    assert second[-1].author == "operator" and "execute_approved_action" in seen["operator"]
+    writes = [c for c in made[-1]["meta"].calls if c[0] == "write"]
+    assert len(writes) == 3, writes  # one yes, three ad sets paused
+
+
+def test_analyst_never_asks_yes_no_and_operator_quotes_only_tool_numbers():
+    assert "You never ask a yes/no question" in agent.ANALYST_PROMPT
+    assert 'call transfer_to_agent with agent_name\n  "operator"' in agent.ANALYST_PROMPT
+    assert "that\n  yes approves nothing" in agent.OPERATOR_PROMPT
+    from adpilot.voice.prompt import NUMBERS, SYSTEM_PROMPT
+    rule = "Quote only figures (rupees, ROAS, percentages, counts) that appear in your own tool results"
+    assert rule in NUMBERS
+    assert all(NUMBERS in p for p in (agent.ANALYST_PROMPT, agent.OPERATOR_PROMPT, agent.COORDINATOR_PROMPT,
+                                      SYSTEM_PROMPT))

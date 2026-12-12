@@ -1,8 +1,14 @@
-"""In-memory fake ad platform for gate/tool tests (the real clients are tested against the mocks)."""
+"""In-memory fake ad platform for gate/tool tests (the real Meta client is tested against the mock)."""
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
 
+from adpilot.data.catalog import Catalog, catalog_from_scenario
+from adpilot.data.simulate import Dataset, generate_dataset
+from adpilot.data.store import load_sqlite
 from adpilot.platforms.base import AdObject, PlatformError
 
 
@@ -60,3 +66,22 @@ async def say(gate, text, started_at=None):
     gate.note_agent_audio()
     return await gate.record_user_utterance(text, source="voice",
                                             started_at=gate.clock() if started_at is None else started_at)
+
+
+@lru_cache(maxsize=4)
+def scenario_dataset(as_of: date) -> Dataset:
+    """The product's dataset (ad sets, ads, breakdowns) for the scenario catalog, generated once per as_of."""
+    return generate_dataset(catalog_from_scenario(), as_of)
+
+
+def load_scenario_db(path: str | Path, as_of: date) -> Catalog:
+    """Write the scenario dataset to a fresh SQLite file and return the catalog it was made from."""
+    data = scenario_dataset(as_of)
+    load_sqlite(data.adsets, path, data.ads, data.breakdowns)
+    return catalog_from_scenario()
+
+
+def meta_for(cat: Catalog) -> FakePlatform:
+    """A fake Meta account holding every catalog ad set, ACTIVE, with its scenario budget."""
+    return FakePlatform("meta", [adset(a["id"], a["name"], budget=a["daily_budget_minor"], campaign=c["id"])
+                                 for c in cat["meta"]["campaigns"] for a in c["adsets"]])

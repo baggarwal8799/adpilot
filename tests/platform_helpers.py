@@ -10,17 +10,11 @@ import httpx
 from fastapi import FastAPI
 
 from adpilot.config import Settings
-from mock.google_ads import GoogleAdsMockConfig
-from mock.google_ads import create_app as create_google_app
 from mock.meta_graph import MetaMockConfig
 from mock.meta_graph import create_app as create_meta_app
 
 META_TOKEN = "EAAB-test-token-0123456789-do-not-leak"
-CLIENT_SECRET = "gads-client-secret-do-not-leak"
-REFRESH_TOKEN = "1//gads-refresh-token-do-not-leak"
 AD_ACCOUNT = "act_1000000000000001"
-CUSTOMER_ID = "1234567890"
-MANAGER_ID = "9999999999"
 
 
 class ASGITimeoutTransport(httpx.AsyncBaseTransport):
@@ -75,22 +69,13 @@ class FakeClock:
 def make_settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = dict(
         meta_graph_base="http://graph.test/v27.0", meta_access_token=META_TOKEN, meta_ad_account_id=AD_ACCOUNT,
-        meta_page_id="", google_ads_base="http://googleads.test/v26", google_oauth_token_url="http://oauth.test/token",
-        google_ads_customer_id=CUSTOMER_ID, google_ads_login_customer_id="", google_ads_developer_token="",
-        google_oauth_client_id="mock-client-id", google_oauth_client_secret=CLIENT_SECRET,
-        google_oauth_refresh_token=REFRESH_TOKEN, google_ads_enabled=True, http_timeout_s=5.0)
+        meta_page_id="", http_timeout_s=5.0)
     values.update(overrides)
     return Settings(**values)
 
 
 def meta_app(state_path: Path | None = None) -> FastAPI:
     return create_meta_app(MetaMockConfig(token=META_TOKEN, ad_account_id=AD_ACCOUNT, state_path=state_path))
-
-
-def google_app(state_path: Path | None = None, page_size: int = 10_000) -> FastAPI:
-    return create_google_app(GoogleAdsMockConfig(
-        customer_id=CUSTOMER_ID, manager_id=MANAGER_ID, client_id="mock-client-id", client_secret=CLIENT_SECRET,
-        refresh_token=REFRESH_TOKEN, state_path=state_path, page_size=page_size))
 
 
 async def add_faults(app: FastAPI, *rules: dict[str, Any]) -> None:

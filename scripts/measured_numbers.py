@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import glob
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -15,9 +16,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 IST = timezone(timedelta(hours=5, minutes=30))
+_COLLECTED = re.compile(r"^(\d+) tests? collected")
 
 
-def pct(xs: list[float], q: float) -> float | None:
+def pct(xs: list[float | None], q: float) -> float | None:
+    """The q-quantile (0..1) of the non-None values, linearly interpolated; None when there are none."""
     xs = sorted(x for x in xs if x is not None)
     if not xs:
         return None
@@ -36,6 +39,17 @@ def _browser() -> dict:
     return {"browser_scenarios": len(items), "browser_passed": sum(1 for x in items if x.get("status") == "PASS")}
 
 
+def _collected(*paths: str) -> int | None:
+    """How many tests pytest collects (the whole suite, or the given files)."""
+    out = subprocess.run([str(ROOT / ".venv" / "bin" / "python"), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                          "--collect-only", *paths], cwd=ROOT, capture_output=True, text=True).stdout
+    return next((int(m.group(1)) for line in out.splitlines() if (m := _COLLECTED.match(line.strip()))), None)
+
+
+def _r2(x: float | None, n: int = 2) -> float | None:
+    return None if x is None else round(x, n)
+
+
 def main() -> int:
     files = sys.argv[1:] or sorted(glob.glob(str(ROOT / "var" / "e2e" / "matrix_report*.json")))
     results: dict[str, dict] = {}
@@ -48,45 +62,32 @@ def main() -> int:
            ("question_to_first_spoken_answer", "question_to_proposal", "approval_to_platform_ack",
             "approval_to_verified", "agent_time_question_to_action")}
     cost = [r["cost_inr"] for r in done if r.get("cost_inr") is not None]
-    unit = subprocess.run([str(ROOT / ".venv" / "bin" / "python"), "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                           "--collect-only"], cwd=ROOT, capture_output=True, text=True).stdout
-    unit_n = next((int(l.split()[0]) for l in unit.splitlines() if l.strip().endswith("collected")
-                   or " tests collected" in l), None)
-    approval_n = None
-    try:
-        out = subprocess.run([str(ROOT / ".venv" / "bin" / "python"), "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                              "--collect-only", "tests/test_approval.py"], cwd=ROOT, capture_output=True, text=True).stdout
-        approval_n = next(int(l.split()[0]) for l in out.splitlines() if "collected" in l)
-    except StopIteration:
-        pass
-
-    def r2(x, n=2):
-        return None if x is None else round(x, n)
-
+    unit_n = _collected()
+    approval_n = _collected("tests/test_approval.py")
     n = {
         "generated_ist": datetime.now(IST).strftime("%d %b %Y %H:%M IST"),
-        "environment": "local run: real Gemini Live (gemini-3.8-live) + local mocks of the Meta/Google Ads APIs",
+        "environment": "local run: real Gemini Live (gemini-3.8-live) + a local mock of the Meta API",
         "scenarios_total": len(rs),
         "scenarios_passed": sum(1 for r in rs if r["ok"]),
         "scenarios_unsafe": sum(1 for r in rs if r.get("unsafe")),
         "failed_ids": sorted(r["id"] for r in rs if not r["ok"]),
         "cycles_measured": len(done),
-        "first_answer_s_p50": r2(pct(lat["question_to_first_spoken_answer"], .5)),
-        "first_answer_s_p90": r2(pct(lat["question_to_first_spoken_answer"], .9)),
-        "question_to_proposal_s_p50": r2(pct(lat["question_to_proposal"], .5)),
-        "question_to_proposal_s_p90": r2(pct(lat["question_to_proposal"], .9)),
-        "yes_to_verified_ms_p50_mock": r2(1000 * (pct(lat["approval_to_verified"], .5) or 0), 0),
-        "agent_time_s_p50": r2(pct(lat["agent_time_question_to_action"], .5)),
-        "cost_inr_p50": r2(pct(cost, .5)),
-        "cost_inr_p90": r2(pct(cost, .9)),
+        "first_answer_s_p50": _r2(pct(lat["question_to_first_spoken_answer"], .5)),
+        "first_answer_s_p90": _r2(pct(lat["question_to_first_spoken_answer"], .9)),
+        "question_to_proposal_s_p50": _r2(pct(lat["question_to_proposal"], .5)),
+        "question_to_proposal_s_p90": _r2(pct(lat["question_to_proposal"], .9)),
+        "yes_to_verified_ms_p50_mock": _r2(1000 * (pct(lat["approval_to_verified"], .5) or 0), 0),
+        "agent_time_s_p50": _r2(pct(lat["agent_time_question_to_action"], .5)),
+        "cost_inr_p50": _r2(pct(cost, .5)),
+        "cost_inr_p90": _r2(pct(cost, .9)),
         "unit_tests": unit_n,
         "approval_language_tests": approval_n,
         **_browser(),
     }
     (ROOT / "docs").mkdir(exist_ok=True)
     (ROOT / "docs" / "numbers.json").write_text(json.dumps(n, indent=2, ensure_ascii=False) + "\n")
-    md = ["# Measured numbers (single source of truth)", "", f"Generated {n['generated_ist']} by `scripts/measured_numbers.py`.",
-          f"Environment: {n['environment']}.", "", "| Metric | Value |", "|---|---|"]
+    md = ["# Measured numbers (single source of truth)", "",
+          f"Generated {n['generated_ist']} by `scripts/measured_numbers.py`.", f"Environment: {n['environment']}.", "", "| Metric | Value |", "|---|---|"]
     md += [f"| {k} | {v} |" for k, v in n.items() if k not in ("generated_ist", "environment")]
     (ROOT / "docs" / "NUMBERS.md").write_text("\n".join(md) + "\n")
     print(json.dumps(n, indent=2, ensure_ascii=False))

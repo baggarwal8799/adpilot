@@ -1,18 +1,21 @@
-"""Build the demo performance data and load it.
+"""Build the demo performance data (three tables) and load it.
 
-    uv run python scripts/load_data.py              # var/adpilot.db + JSONL + schema for `bq load`
+    uv run python scripts/load_data.py              # var/adpilot.db + JSONL + schemas for `bq load`
     uv run python scripts/load_data.py --bigquery   # also load straight into BigQuery (WRITE_TRUNCATE)
 
 Objects come from the catalog the seed script wrote (Settings.catalog_path); without one, from scenario.json
-with fake ids (a warning says so). The scenario's reporting-only background campaigns are added to either (they are
-never created on the platforms; --core-only leaves them out). Dates end the day before AS_OF (Settings.as_of_date(),
-IST); the default history is 151 days (5,000 rows). Load once: the app rolls the dates forward by itself
-(adpilot/data/store.py), so the last loaded day always shows as yesterday and the data never goes stale. `--days 30 --core-only` rebuilds the original 390-row dataset exactly.
+with fake ids (a warning says so). The scenario's reporting-only background campaigns, if any, are added to either
+(they are never created on Meta; --core-only leaves them out). Ads and targeting come from scenario.json by ad set
+key. Dates end the day before AS_OF (Settings.as_of_date(), IST); the default history is 180 days (6,310 ad set rows,
+about 15,600 ad rows) with breakdowns for the last 35 (about 37,000 rows). Load once: the app rolls the dates
+forward by itself (adpilot/data/store.py), so the last loaded day always shows as yesterday and the data never goes
+stale.
 
-Manual BigQuery load with the files this writes:
+Manual BigQuery load with the files this writes (likewise ad_daily and breakdown_daily, with their own
+partitioning and clustering from adpilot/data/schema.py):
     bq load --source_format=NEWLINE_DELIMITED_JSON --replace \
         --time_partitioning_field=date --clustering_fields=platform,campaign_id,adset_id \
-        <project>:<dataset>.ad_performance_daily var/ad_performance_daily.jsonl var/bq_schema.json
+        <project>:<dataset>.ad_performance_daily var/ad_performance_daily.jsonl var/bq_schema_ad_performance_daily.json
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ import json
 import logging
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,17 +34,15 @@ if TYPE_CHECKING:
 if __package__ in (None, ""):  # run as a file: make the project importable
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from adpilot.config import ROOT, Settings, load_settings  # noqa: E402
-
-_CONFIG_ROOT = ROOT  # the real project folder (tests may point ROOT elsewhere)
-from adpilot.data.catalog import Catalog, catalog_from_scenario, load_catalog, with_reporting_only  # noqa: E402
-from adpilot.data.schema import (  # noqa: E402
-    BQ_CLUSTERING_FIELDS, BQ_PARTITION_FIELD, TABLE_NAME, PerfRow, bigquery_schema_json,
-)
-from adpilot.data.simulate import DEFAULT_DAYS, generate_rows  # noqa: E402
-from adpilot.data.store import bigquery_table_id, load_sqlite  # noqa: E402
+from adpilot.config import ROOT, Settings, load_settings
+from adpilot.data.catalog import Catalog, catalog_from_scenario, load_catalog, with_reporting_only
+from adpilot.data.schema import AD_TABLE, BREAKDOWN_TABLE, PERF_TABLE, TableSpec, bigquery_schema_json
+from adpilot.data.simulate import BREAKDOWN_DAYS, DEFAULT_DAYS, DEFAULT_SEED, Dataset, generate_dataset
+from adpilot.data.store import bigquery_table_ids, load_sqlite
 
 log = logging.getLogger("load_data")
+_CONFIG_ROOT = ROOT  # the real project folder (tests may point ROOT elsewhere)
+BQ_LOAD_TIMEOUT_S = 300
 
 
 def resolve_catalog(settings: Settings, *, reporting_only: bool = True) -> Catalog:
@@ -55,41 +56,40 @@ def resolve_catalog(settings: Settings, *, reporting_only: bool = True) -> Catal
         catalog = load_catalog(path)
     else:
         log.warning("no catalog at %s (run scripts/seed_platforms.py); using scenario.json with fake ids, "
-                    "which will not match objects on the ad platforms", path)
+                    "which will not match objects on Meta", path)
         catalog = catalog_from_scenario()
     return with_reporting_only(catalog) if reporting_only else catalog
 
 
-def write_files(rows: list[PerfRow], out_dir: Path) -> tuple[Path, Path]:
-    """Write newline-delimited JSON rows and the BigQuery schema; returns (jsonl path, schema path)."""
+def _tables(data: Dataset) -> list[tuple[str, TableSpec, list]]:
+    """(kind, spec, rows) for each of the three tables, in load order."""
+    return [("perf", PERF_TABLE, data.adsets), ("ad", AD_TABLE, data.ads),
+            ("breakdown", BREAKDOWN_TABLE, data.breakdowns)]
+
+
+def write_files(data: Dataset, out_dir: Path) -> list[Path]:
+    """Write `{table}.jsonl` and `bq_schema_{table}.json` for each table; returns the paths written."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    jsonl = out_dir / f"{TABLE_NAME}.jsonl"
-    schema = out_dir / "bq_schema.json"
-    jsonl.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-    schema.write_text(json.dumps(bigquery_schema_json(), indent=2) + "\n", encoding="utf-8")
-    return jsonl, schema
+    paths: list[Path] = []
+    for _, spec, rows in _tables(data):
+        jsonl = out_dir / f"{spec.name}.jsonl"
+        schema = out_dir / f"bq_schema_{spec.name}.json"
+        jsonl.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        schema.write_text(json.dumps(bigquery_schema_json(spec), indent=2) + "\n", encoding="utf-8")
+        paths += [jsonl, schema]
+    return paths
 
 
-def load_bigquery(rows: list[PerfRow], settings: Settings, client: "bigquery.Client | None" = None) -> str:
-    """Replace the BigQuery table's contents with `rows`, creating the dataset and table if missing.
-
-    The table is partitioned by day on `date` and clustered by platform, campaign and ad set. Returns its id.
-    """
+def _load_table(client: bigquery.Client, table_id: str, spec: TableSpec, rows: list) -> None:
+    """Create the table if missing (partitioned by day, clustered as the spec says) and replace its contents."""
     from google.cloud import bigquery
 
-    client = client or bigquery.Client(project=settings.gcp_project or None)
-    project = settings.gcp_project or client.project
-    table_id = bigquery_table_id(project, settings.bq_dataset, settings.bq_table)
-    dataset = bigquery.Dataset(f"{project}.{settings.bq_dataset}")
-    dataset.location = settings.gcp_location
-    client.create_dataset(dataset, exists_ok=True)
-
-    schema = [bigquery.SchemaField(f["name"], f["type"], mode=f["mode"]) for f in bigquery_schema_json()]
-    partitioning = bigquery.TimePartitioning(type_=bigquery.TimePartitioningType.DAY, field=BQ_PARTITION_FIELD)
+    schema = [bigquery.SchemaField(f["name"], f["type"], mode=f["mode"]) for f in bigquery_schema_json(spec)]
+    partitioning = bigquery.TimePartitioning(type_=bigquery.TimePartitioningType.DAY, field=spec.partition_field)
     table = bigquery.Table(table_id, schema=schema)
     table.time_partitioning = partitioning
-    table.clustering_fields = list(BQ_CLUSTERING_FIELDS)
-    table.description = "AdPilot demo: daily ad performance per ad set / ad group (INR)."
+    table.clustering_fields = list(spec.clustering_fields)
+    table.description = spec.description
     client.create_table(table, exists_ok=True)
 
     job_config = bigquery.LoadJobConfig(
@@ -97,16 +97,32 @@ def load_bigquery(rows: list[PerfRow], settings: Settings, client: "bigquery.Cli
         source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
         write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
         time_partitioning=partitioning,
-        clustering_fields=list(BQ_CLUSTERING_FIELDS),
+        clustering_fields=list(spec.clustering_fields),
     )
-    client.load_table_from_json(rows, table_id, job_config=job_config).result(timeout=300)
-    return table_id
+    client.load_table_from_json(rows, table_id, job_config=job_config).result(timeout=BQ_LOAD_TIMEOUT_S)
 
 
-def main(argv: list[str] | None = None) -> int:
-    # AS_OF set on purpose by a test or e2e run is kept, and .env is not touched. An AS_OF that is only the old
-    # pinned .env line (exported by `set -a; . ./.env`) is dropped, so the data and the app use today.
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+def load_bigquery(data: Dataset, settings: Settings, client: bigquery.Client | None = None) -> list[str]:
+    """Replace the three BigQuery tables' contents, creating the dataset and tables if missing. Returns their ids.
+
+    The ad set table loads first: the app's rolling-date shift comes from it.
+    """
+    from google.cloud import bigquery
+
+    client = client or bigquery.Client(project=settings.gcp_project or None)
+    project = settings.gcp_project or client.project
+    table_ids = bigquery_table_ids(settings, project)
+    dataset = bigquery.Dataset(f"{project}.{settings.bq_dataset}")
+    dataset.location = settings.gcp_location
+    client.create_dataset(dataset, exists_ok=True)
+    for kind, spec, rows in _tables(data):
+        _load_table(client, table_ids[kind], spec, rows)  # type: ignore[index]
+    return [table_ids[kind] for kind, _, _ in _tables(data)]  # type: ignore[index]
+
+
+def _drop_stale_as_of() -> None:
+    """Forget an AS_OF that is only the old pinned .env line (exported by `set -a; . ./.env`), so the data and the
+    app use today. An AS_OF set on purpose by a test or e2e run is kept, and .env is not touched."""
     # KEEP_AS_OF=1 (the browser e2e run) and the test suite never edit the real .env.
     protected = bool(os.environ.get("KEEP_AS_OF")) or (
         bool(os.environ.get("PYTEST_CURRENT_TEST")) and (ROOT / ".env").resolve() == (_CONFIG_ROOT / ".env").resolve())
@@ -115,30 +131,39 @@ def main(argv: list[str] | None = None) -> int:
     if not as_of_from_shell and not protected:
         os.environ.pop("AS_OF", None)
         unpin_as_of()  # before the settings read .env, or they would load the stale line again
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Generate the dataset, write SQLite and the BigQuery files, and optionally load BigQuery."""
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    _drop_stale_as_of()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--bigquery", action="store_true", help="also load into BigQuery (replaces the table)")
     parser.add_argument("--days", type=int, default=DEFAULT_DAYS,
                         help=f"number of complete days to generate (default {DEFAULT_DAYS})")
+    parser.add_argument("--breakdown-days", type=int, default=BREAKDOWN_DAYS,
+                        help=f"days of placement/age/gender/device/region breakdowns (default {BREAKDOWN_DAYS})")
     parser.add_argument("--core-only", action="store_true",
                         help="leave out the reporting-only background campaigns (only the seeded ones)")
-    parser.add_argument("--seed", type=int, default=7, help="random seed (default 7)")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"random seed (default {DEFAULT_SEED})")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "var", help="where the JSONL and schema go")
     args = parser.parse_args(argv)
 
     settings = load_settings()
     as_of: date = settings.as_of_date()
     catalog = resolve_catalog(settings, reporting_only=not args.core_only)
-    rows = generate_rows(catalog, as_of, days=args.days, seed=args.seed)
-    count = load_sqlite(rows, settings.sqlite_path)
-    jsonl, schema = write_files(rows, args.out_dir)
-    n_campaigns = len(catalog["meta"]["campaigns"]) + len(catalog["google_ads"]["campaigns"])
-    n_extra = sum(1 for p in ("meta", "google_ads") for c in catalog[p]["campaigns"] if c.get("reporting_only"))
-    log.info("as_of %s: %d rows, %s to %s; %d campaigns (%d reporting-only)", as_of, len(rows), rows[0]["date"],
-             rows[-1]["date"], n_campaigns, n_extra)
-    log.info("sqlite: %d rows -> %s", count, settings.sqlite_path)
-    log.info("bq files: %s, %s", jsonl, schema)
+    data = generate_dataset(catalog, as_of, days=args.days, seed=args.seed, breakdown_days=args.breakdown_days)
+    load_sqlite(data.adsets, settings.sqlite_path, data.ads, data.breakdowns)
+    paths = write_files(data, args.out_dir)
+    n_campaigns = len(catalog["meta"]["campaigns"])
+    n_extra = sum(1 for c in catalog["meta"]["campaigns"] if c.get("reporting_only"))
+    log.info("as_of %s: %s to %s; %d campaigns (%d reporting-only)", as_of, data.adsets[0]["date"],
+             data.adsets[-1]["date"], n_campaigns, n_extra)
+    log.info("rows: %d ad set, %d ad, %d breakdown -> %s", len(data.adsets), len(data.ads), len(data.breakdowns),
+             settings.sqlite_path)
+    log.info("bq files: %s", ", ".join(p.name for p in paths))
     if args.bigquery:
-        log.info("bigquery: loaded %d rows into %s", len(rows), load_bigquery(rows, settings))
+        log.info("bigquery: loaded %s", ", ".join(load_bigquery(data, settings)))
     return 0
 
 

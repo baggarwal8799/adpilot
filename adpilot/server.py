@@ -1,4 +1,4 @@
-"""FastAPI app: serves the web UI, the voice WebSocket and a small state API.
+"""FastAPI app: serves the web UI and the voice WebSocket (one VoiceSession and one ActionGate per browser tab).
 
 Run locally:  uv run uvicorn adpilot.server:app --port 8080
 Cloud Run:    the Dockerfile runs the same command on $PORT.
@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import json
 import logging
+import os
 import re
 import time
 from contextlib import asynccontextmanager
-from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -35,25 +36,34 @@ MAX_SESSIONS = 20
 # conversation: the last session's resumption handle is kept this long. Proposals never carry over.
 RESUME_TTL_S = 600.0
 MAX_RESUME_HANDLES = 200
+DEMO_RESTORE_TIMEOUT_S = 30.0
 _SID_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
+_REPLAY_NAME_RE = re.compile(r"[a-z0-9_]{1,60}")
+
+# Application close codes the page understands (4000-4999 are free for applications). A browser cannot read why a
+# handshake was refused, so a missing or wrong passcode is told after accepting the socket: the page then stops
+# retrying and says the link needs its passcode. No Live session is ever started for such a socket.
+WS_CLOSE_PASSCODE = 4401
+WS_CLOSE_POLICY_VIOLATION = 1008  # standard code: a foreign Origin
+WS_CLOSE_TRY_AGAIN_LATER = 1013  # standard code: too many open sessions
 
 
-def _mode(base: str, real_host: str, real_label: str) -> str:
-    host = urlparse(base).hostname or ""
-    if host == real_host:
-        return real_label
+def _meta_mode(graph_base: str) -> str:
+    """Which Meta the app talks to, for the page header: the real sandbox, the local mock, or another host."""
+    host = urlparse(graph_base).hostname or ""
+    if host == "graph.facebook.com":
+        return "sandbox · live API"
     if host in {"127.0.0.1", "localhost"}:
         return "local mock"
     return host
 
 
 def public_config(s: Settings) -> dict:
+    """The settings the page may show (no secrets)."""
     return {
         "type": "config",
         "model": s.live_model,
-        "meta_mode": _mode(s.meta_graph_base, "graph.facebook.com", "sandbox · live API"),
-        "google_ads_mode": (_mode(s.google_ads_base, "googleads.googleapis.com", "test account · live API")
-                            if s.google_ads_enabled else "off"),
+        "meta_mode": _meta_mode(s.meta_graph_base),
         "data_backend": s.data_backend,
         "audit_backend": s.audit_backend,
         "as_of": s.as_of_date().isoformat(),
@@ -64,6 +74,7 @@ def public_config(s: Settings) -> dict:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Build what every session shares (platform clients, data store, audit log, catalog) once per process."""
     s = load_settings()
     app.state.settings = s
     app.state.platforms = make_platforms(s)
@@ -86,6 +97,7 @@ app = FastAPI(title="AdPilot", lifespan=lifespan)
 
 @app.get("/healthz")
 async def healthz():
+    """Liveness probe for Cloud Run."""
     return {"ok": True}
 
 
@@ -100,10 +112,7 @@ async def state():
 @app.get("/replay/{name}.json")
 async def replay(name: str):
     """Dev/demo only (ADPILOT_REPLAY=1): recorded sessions from scripts/voice_e2e.py, played by web/?replay=<name>."""
-    import os
-    import re
-
-    if os.environ.get("ADPILOT_REPLAY") != "1" or not re.fullmatch(r"[a-z0-9_]{1,60}", name):
+    if os.environ.get("ADPILOT_REPLAY") != "1" or not _REPLAY_NAME_RE.fullmatch(name):
         return JSONResponse({"error": "not found"}, status_code=404)
     name = name.removeprefix("msgs_")
     f = ROOT / "var" / "e2e" / f"msgs_{name}.json"
@@ -114,6 +123,7 @@ async def replay(name: str):
 
 @app.get("/")
 async def index():
+    """The voice app page (never cached, so a redeploy shows at once)."""
     return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-store"})
 
 
@@ -121,10 +131,6 @@ def _ws_allowed(ws: WebSocket) -> str | None:
     """Return why this socket is refused, or None. Browsers always send Origin: only this site's own page may
     connect (another website cannot drive AdPilot from a visitor's browser). Clients without Origin (tests, curl)
     are allowed. DEMO_PASSCODE, when set, must be given as ?key=."""
-    import hmac
-    import os
-    from urllib.parse import urlparse
-
     origin = ws.headers.get("origin")
     hosts = {ws.headers.get("host", ""), *(h.strip() for h in ws.headers.get("x-forwarded-host", "").split(","))}
     if origin and urlparse(origin).netloc not in hosts - {""}:
@@ -135,30 +141,66 @@ def _ws_allowed(ws: WebSocket) -> str | None:
     return None
 
 
-# Application close codes the page understands (4000-4999 are free for applications). A browser cannot read why a
-# handshake was refused, so a missing or wrong passcode is told after accepting the socket: the page then stops
-# retrying and says the link needs its passcode. No Live session is ever started for such a socket.
-WS_CLOSE_PASSCODE = 4401
+async def _refuse(ws: WebSocket, refused: str) -> None:
+    """Close a socket that _ws_allowed() refused, in the way the page can understand."""
+    if refused == "origin":
+        # Another website's page: refuse the handshake itself (HTTP 403). There is no AdPilot page to inform.
+        log.warning("WebSocket refused: origin %r not allowed", ws.headers.get("origin"))
+        await ws.close(code=WS_CLOSE_POLICY_VIOLATION, reason=refused)
+        return
+    why = "wrong passcode" if ws.query_params.get("key") else "passcode required"
+    log.warning("WebSocket refused: %s (closed with %d)", why, WS_CLOSE_PASSCODE)
+    await ws.accept()
+    await ws.close(code=WS_CLOSE_PASSCODE, reason=why)
+
+
+def _take_resume_handle(sid: str) -> str | None:
+    """The Gemini resumption handle a reconnecting tab left behind, if it is recent enough (used once)."""
+    saved = app.state.resume_handles.pop(sid, None) if sid else None
+    if saved and time.monotonic() - saved[1] <= RESUME_TTL_S:
+        return saved[0]
+    return None
+
+
+def _keep_resume_handle(sid: str, handle: str) -> None:
+    """Remember a closed tab's resumption handle; drop old ones and cap how many are kept."""
+    handles = app.state.resume_handles
+    handles[sid] = (handle, time.monotonic())
+    for k in [k for k, v in handles.items() if time.monotonic() - v[1] > RESUME_TTL_S]:
+        handles.pop(k, None)
+    while len(handles) > MAX_RESUME_HANDLES:
+        handles.pop(next(iter(handles)))
+
+
+async def _pump_client_messages(ws: WebSocket, session: VoiceSession) -> None:
+    """Hand the browser's microphone audio and JSON messages to the session until the socket closes."""
+    while True:
+        msg = await ws.receive()
+        if msg["type"] == "websocket.disconnect":
+            return
+        if msg.get("bytes") is not None:
+            await session.on_client_audio(msg["bytes"])
+        elif msg.get("text") is not None:
+            try:
+                data = json.loads(msg["text"])
+            except ValueError:
+                continue
+            if isinstance(data, dict) and data.get("type") != "ping":
+                await session.on_client_json(data)
 
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    """One browser tab: a voice session with its own approval gate, torn down (and, in demo mode, its changes put
+    back) when the tab closes."""
     refused = _ws_allowed(ws)
-    if refused == "origin":
-        # Another website's page: refuse the handshake itself (HTTP 403). There is no AdPilot page to inform.
-        log.warning("WebSocket refused: origin %r not allowed", ws.headers.get("origin"))
-        await ws.close(code=1008, reason=refused)
-        return
     if refused:
-        why = "wrong passcode" if ws.query_params.get("key") else "passcode required"
-        log.warning("WebSocket refused: %s (closed with %d)", why, WS_CLOSE_PASSCODE)
-        await ws.accept()
-        await ws.close(code=WS_CLOSE_PASSCODE, reason=why)
+        await _refuse(ws, refused)
         return
     await ws.accept()
     if len(app.state.sessions) >= MAX_SESSIONS:
         await ws.send_json({"type": "error", "message": "Too many open sessions. Try again shortly."})
-        await ws.close(code=1013)
+        await ws.close(code=WS_CLOSE_TRY_AGAIN_LATER)
         return
     s: Settings = app.state.settings
     send_lock = asyncio.Lock()
@@ -192,9 +234,9 @@ async def ws_endpoint(ws: WebSocket):
     session_ref["session"] = session
     sid = ws.query_params.get("sid", "")
     sid = sid if _SID_RE.fullmatch(sid) else ""
-    saved = app.state.resume_handles.pop(sid, None) if sid else None
-    if saved and time.monotonic() - saved[1] <= RESUME_TTL_S:
-        session.resume_handle = saved[0]
+    handle = _take_resume_handle(sid)
+    if handle is not None:
+        session.resume_handle = handle
     app.state.sessions[session.id] = session
 
     async def on_audit(rec: dict) -> None:
@@ -206,19 +248,7 @@ async def ws_endpoint(ws: WebSocket):
     runner = asyncio.create_task(session.run())
     watcher = asyncio.create_task(session.watch_expiry())
     try:
-        while True:
-            msg = await ws.receive()
-            if msg["type"] == "websocket.disconnect":
-                break
-            if msg.get("bytes") is not None:
-                await session.on_client_audio(msg["bytes"])
-            elif msg.get("text") is not None:
-                try:
-                    data = json.loads(msg["text"])
-                except ValueError:
-                    continue
-                if isinstance(data, dict) and data.get("type") != "ping":
-                    await session.on_client_json(data)
+        await _pump_client_messages(ws, session)
     except WebSocketDisconnect:
         pass
     finally:
@@ -232,15 +262,10 @@ async def ws_endpoint(ws: WebSocket):
                 await t
         if s.demo_reset_on_close:
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(asyncio.shield(gate.demo_restore()), timeout=30)
+                await asyncio.wait_for(asyncio.shield(gate.demo_restore()), timeout=DEMO_RESTORE_TIMEOUT_S)
         app.state.sessions.pop(session.id, None)
         if sid and session.resume_handle:
-            handles = app.state.resume_handles
-            handles[sid] = (session.resume_handle, time.monotonic())
-            for k in [k for k, v in handles.items() if time.monotonic() - v[1] > RESUME_TTL_S]:
-                handles.pop(k, None)
-            while len(handles) > MAX_RESUME_HANDLES:
-                handles.pop(next(iter(handles)))
+            _keep_resume_handle(sid, session.resume_handle)
 
 
 app.mount("/", StaticFiles(directory=WEB), name="web")

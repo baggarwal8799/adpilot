@@ -57,7 +57,7 @@ SPECIAL_AD_CATEGORIES = {"NONE", "EMPLOYMENT", "HOUSING", "CREDIT", "ISSUES_ELEC
                          "ONLINE_GAMBLING_AND_GAMING", "FINANCIAL_PRODUCTS_SERVICES"}
 CREATE_STATUSES = ("ACTIVE", "PAUSED")
 UPDATE_STATUSES = ("ACTIVE", "PAUSED", "DELETED", "ARCHIVED")
-HIDDEN_IN_LISTS = {"DELETED", "ARCHIVED"}  # [UNCONFIRMED] edges hide these unless filtered for
+HIDDEN_IN_LISTS = {"DELETED", "ARCHIVED"}  # edges hide these unless filtered for (assumed, not documented)
 BILLING_EVENTS = {"APP_INSTALLS", "CLICKS", "IMPRESSIONS", "LINK_CLICKS", "LISTING_INTERACTION", "NONE",
                   "OFFER_CLAIMS", "PAGE_LIKES", "POST_ENGAGEMENT", "PURCHASE", "THRUPLAY"}
 OPTIMIZATION_GOALS = {"AD_RECALL_LIFT", "APP_INSTALLS", "CONVERSATIONS", "ENGAGED_USERS", "EVENT_RESPONSES",
@@ -93,7 +93,7 @@ class MetaMockConfig:
 # ---------------------------------------------------------------------------------------------------------------
 
 class GraphError(Exception):
-    """A Graph API error. HTTP 400 unless said otherwise ([UNCONFIRMED]: Meta documents codes, not HTTP statuses)."""
+    """A Graph API error. HTTP 400 unless said otherwise (assumed: Meta documents codes, not HTTP statuses)."""
 
     def __init__(self, message: str, *, code: int, subcode: int | None = None, type_: str = "OAuthException",
                  http_status: int = 400, is_transient: bool | None = None, user_title: str | None = None,
@@ -165,7 +165,7 @@ FAULT_PRESETS: dict[str, Callable[[], GraphError]] = {
 }
 
 
-def _render_fault(rule: FaultRule) -> JSONResponse | None:
+def _render_fault(rule: FaultRule) -> JSONResponse:
     if isinstance(rule.response, str):
         return FAULT_PRESETS[rule.response]().response()
     return custom_response(rule)
@@ -440,7 +440,7 @@ def create_app(config: MetaMockConfig | None = None) -> FastAPI:
             views = [campaign_view(c) for c in reversed(campaigns.values()) if c["status"] not in HIDDEN_IN_LISTS]
             return JSONResponse(page(request, params, views, names, token_in_query))
         if edge == "insights":
-            # The sandbox never delivers, so there is nothing to report ([UNCONFIRMED] whether the real sandbox
+            # The sandbox never delivers, so there is nothing to report (not confirmed whether the real sandbox
             # answers like this or with an error; inject a custom fault to test the error case).
             return JSONResponse({"data": [], "paging": {"cursors": {"before": "MAZDZD", "after": "MAZDZD"}}})
         raise _param_error(f"(#100) Tried accessing nonexisting field ({edge}) on node type (AdAccount)")

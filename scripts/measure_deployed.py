@@ -19,13 +19,13 @@ until the end) and a short table on the console. The passcode is never printed o
 from __future__ import annotations
 
 import argparse
-import contextlib
-import os
-import signal
 import asyncio
+import contextlib
 import json
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -36,8 +36,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
-import voice_e2e  # noqa: E402
-from measured_numbers import pct  # noqa: E402
+import voice_e2e
+from measured_numbers import pct
 
 IST = timezone(timedelta(hours=5, minutes=30))
 CLIPS = voice_e2e.CLIPS
@@ -46,6 +46,8 @@ DEFAULT_OUT = ROOT / "docs" / "numbers_deployed.json"
 WS_CLOSE_PASSCODE = 4401  # adpilot/server.py: a missing or wrong ?key= is told with this close code
 FINAL_STATES = ("DONE", "PARTIAL", "FAILED", "DENIED", "EXPIRED", "SUPERSEDED")
 QUOTA_HINTS = ("1011", "429", "quota", "resource_exhausted", "resource exhausted")
+QUOTA_BACKOFF_S = 30.0  # wait this long before the next run after a quota error
+FINAL_STATE_WAIT_S = 30.0  # after the yes: how long the proposal may take to reach a final state
 # summary key -> (report["latency_s"] key, label for the console)
 LATENCY = {
     "first_answer_s": ("question_to_first_spoken_answer", "Question -> first spoken answer"),
@@ -69,6 +71,7 @@ def redact(url: str) -> str:
 
 
 def passcode(url: str) -> str:
+    """The ?key= passcode in the URL ("" when there is none)."""
     return dict(parse_qsl(urlsplit(url).query, keep_blank_values=True)).get("key", "")
 
 
@@ -132,16 +135,13 @@ def check_args(args: argparse.Namespace) -> tuple[list[str], list[str]]:
 
 
 def _writable(d: Path) -> bool:
-    import os
-
     return os.access(d, os.W_OK)
 
 
 # ------------------------------------------------------------------------------------------------ one run
 def _runner_class():
-    from voice_matrix import MRun  # imports websockets and httpx; only needed when really connecting
-
     import websockets
+    from voice_matrix import MRun  # imports websockets and httpx; only needed when really connecting
 
     class DeployedRun(MRun):
         """MRun (the browser-like client) that reports why a connection was refused or dropped."""
@@ -229,7 +229,7 @@ async def measure_once(rec: dict, args: argparse.Namespace, Runner) -> None:
         start = len(r.msgs)
         await r.say(args.yes)
         r.check_open()
-        final = await r.wait_final(p["id"], 30)
+        final = await r.wait_final(p["id"], FINAL_STATE_WAIT_S)
         rec["tools"] = r.tools_called()
         rec["user"], rec["agent"] = r.user_text(), r.agent_text()
         if final is None:
@@ -262,13 +262,14 @@ async def measure_once(rec: dict, args: argparse.Namespace, Runner) -> None:
                 rec["cleanup"] = "voice undo: AdPilot did not propose an undo"
                 return
             await r.say(args.yes)
-            fin = await r.wait_final(undo["id"], 30)
+            fin = await r.wait_final(undo["id"], FINAL_STATE_WAIT_S)
             rec["cleanup"] = f"voice undo: {fin['state'] if fin else 'not executed'}"
-        except Exception as e:  # noqa: BLE001 - the measurement above is already good; only the clean-up failed
+        except Exception as e:  # the measurement above is already good; only the clean-up failed
             rec["cleanup"] = scrub(f"voice undo failed: {type(e).__name__}: {e}", args.url)
 
 
 async def run_reset(cmd: str, timeout: float) -> str:
+    """Run the --reset-cmd (in a thread, killing its whole process group on timeout); returns a one-line result."""
     def go() -> str:
         try:
             proc = subprocess.Popen(shlex.split(cmd), cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -290,14 +291,16 @@ async def run_reset(cmd: str, timeout: float) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ report
+def _round(x: float | None, digits: int = 3) -> float | None:
+    return None if x is None else round(x, digits)
+
+
 def summarise(runs: list[dict], args: argparse.Namespace, complete: bool) -> dict:
+    """The report: run counts, failures, p50/p90 of each latency and of the cost, and every run's record."""
     ok = [r for r in runs if r.get("ok")]
 
     def series(key: str) -> list[float]:
         return [x for x in ((r["report"].get("latency_s") or {}).get(key) for r in ok) if x is not None]
-
-    def r3(x):
-        return None if x is None else round(x, 3)
 
     out: dict = {
         "generated_ist": datetime.now(IST).strftime("%d %b %Y %H:%M IST"),
@@ -315,14 +318,13 @@ def summarise(runs: list[dict], args: argparse.Namespace, complete: bool) -> dic
     }
     for name, (key, _) in LATENCY.items():
         xs = series(key)
-        out[f"{name}_p50"], out[f"{name}_p90"] = r3(pct(xs, .5)), r3(pct(xs, .9))
+        out[f"{name}_p50"], out[f"{name}_p90"] = _round(pct(xs, .5)), _round(pct(xs, .9))
         out[f"{name}_n"] = len(xs)
     cost_inr = [r["report"]["cost"].get("total_inr") for r in ok if r["report"].get("cost")]
     cost_usd = [r["report"]["cost"].get("total_usd") for r in ok if r["report"].get("cost")]
     cost_inr, cost_usd = [x for x in cost_inr if x is not None], [x for x in cost_usd if x is not None]
-    out["cost_inr_p50"], out["cost_inr_p90"] = r3(pct(cost_inr, .5)), r3(pct(cost_inr, .9))
-    out["cost_usd_p50"], out["cost_usd_p90"] = (None if pct(cost_usd, .5) is None else round(pct(cost_usd, .5), 6),
-                                                None if pct(cost_usd, .9) is None else round(pct(cost_usd, .9), 6))
+    out["cost_inr_p50"], out["cost_inr_p90"] = _round(pct(cost_inr, .5)), _round(pct(cost_inr, .9))
+    out["cost_usd_p50"], out["cost_usd_p90"] = _round(pct(cost_usd, .5), 6), _round(pct(cost_usd, .9), 6)
     out["cost_n"] = len(cost_inr)
     models = sorted({r["report"].get("model") for r in ok if r["report"].get("model")})
     out["models"] = models
@@ -332,23 +334,26 @@ def summarise(runs: list[dict], args: argparse.Namespace, complete: bool) -> dic
     return out
 
 
+def _cell(v: float | None, unit: str) -> str:
+    return "—" if v is None else (f"₹{v:.2f}" if unit == "INR" else f"{v:.2f}s")
+
+
 def table(s: dict) -> str:
+    """The console summary: p50 / p90 / n per metric, then the failed runs."""
     rows = [(label, s.get(f"{k}_p50"), s.get(f"{k}_p90"), s.get(f"{k}_n"), "s") for k, (_, label) in LATENCY.items()]
     rows.append(("Cost per optimisation", s.get("cost_inr_p50"), s.get("cost_inr_p90"), s.get("cost_n"), "INR"))
     w = max(len(r[0]) for r in rows)
     lines = [f"{s['environment']}  ·  {s['endpoint']}",
              f"{'Metric':<{w}}  {'p50':>9}  {'p90':>9}  {'n':>3}", "-" * (w + 28)]
     for label, p50, p90, n, unit in rows:
-        def f(v):
-            return "—" if v is None else (f"₹{v:.2f}" if unit == "INR" else f"{v:.2f}s")
-
-        lines.append(f"{label:<{w}}  {f(p50):>9}  {f(p90):>9}  {n:>3}")
+        lines.append(f"{label:<{w}}  {_cell(p50, unit):>9}  {_cell(p90, unit):>9}  {n:>3}")
     lines.append(f"{s['n']}/{s['runs_attempted']} runs measured, {s['runs_failed']} failed")
     lines += [f"  run {x['run']}: {x['reason']}" for x in s["failures"]]
     return "\n".join(lines)
 
 
 def write(path: Path, summary: dict) -> None:
+    """Write the report atomically."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(summary, indent=2, ensure_ascii=False, default=str) + "\n")
@@ -379,7 +384,46 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+async def _measure_run(i: int, args: argparse.Namespace, Runner: type) -> dict:
+    """Measure run number i and clean up after it; returns its record (never raises)."""
+    rec: dict = {"run": i, "ok": False, "started_ist": datetime.now(IST).strftime("%H:%M:%S IST")}
+    t0 = time.monotonic()
+    try:
+        await asyncio.wait_for(measure_once(rec, args, Runner), args.run_timeout)
+        rec["ok"] = True
+    except RunFailed as e:
+        rec["error"] = scrub(str(e), args.url)
+    except TimeoutError:
+        if rec.get("report") and rec.get("executed"):
+            rec["ok"] = True  # measured; the run timeout hit during the clean-up only
+            rec.setdefault("cleanup", f"voice undo: timed out after {args.run_timeout:.0f}s")
+        else:
+            rec["error"] = f"run timed out after {args.run_timeout:.0f}s"
+    except Exception as e:  # a crash in one run is recorded; the next run still goes ahead
+        rec["error"] = scrub(f"crashed: {type(e).__name__}: {e}", args.url)
+    rec["secs"] = round(time.monotonic() - t0, 1)
+    if rec.get("report"):
+        lat = rec["report"].get("latency_s") or {}
+        rec["latency_s"] = {k: lat.get(v) for k, (v, _) in LATENCY.items()}
+        rec["cost_inr"] = (rec["report"].get("cost") or {}).get("total_inr")
+    if args.reset_cmd:
+        rec["cleanup"] = await run_reset(args.reset_cmd, args.run_timeout)
+    elif rec.get("executed") and "cleanup" not in rec:
+        rec["cleanup"] = "voice undo: not reached (run failed after the change); restore the ad sets by hand"
+    return rec
+
+
+def _progress_line(i: int, args: argparse.Namespace, rec: dict) -> str:
+    lat = rec.get("latency_s") or {}
+    return (f"[{i}/{args.runs}] {'OK  ' if rec['ok'] else 'FAIL'} {rec['secs']:>6}s"
+            + (f"  answer {lat.get('first_answer_s')}s · proposal {lat.get('question_to_proposal_s')}s · "
+               f"yes->verified {lat.get('yes_to_verified_s')}s · ₹{rec.get('cost_inr')}" if rec["ok"] else
+               f"  {rec.get('error')}")
+            + (f"  [{rec['cleanup']}]" if rec.get("cleanup") else ""))
+
+
 async def amain(args: argparse.Namespace) -> int:
+    """Run the measurements, rewriting the report after each run; returns 0 if at least one run was measured."""
     voice_e2e.MAX_TURN_WAIT_S = args.turn_timeout  # read by Run._wait_turns_settle
     Runner = _runner_class()
     out = Path(args.out)
@@ -387,38 +431,10 @@ async def amain(args: argparse.Namespace) -> int:
     if args.reset_cmd:
         print("reset before the first run:", await run_reset(args.reset_cmd, args.run_timeout), flush=True)
     for i in range(1, args.runs + 1):
-        rec: dict = {"run": i, "ok": False, "started_ist": datetime.now(IST).strftime("%H:%M:%S IST")}
-        t0 = time.monotonic()
-        try:
-            await asyncio.wait_for(measure_once(rec, args, Runner), args.run_timeout)
-            rec["ok"] = True
-        except RunFailed as e:
-            rec["error"] = scrub(str(e), args.url)
-        except (asyncio.TimeoutError, TimeoutError):
-            if rec.get("report") and rec.get("executed"):
-                rec["ok"] = True  # measured; the run timeout hit during the clean-up only
-                rec.setdefault("cleanup", f"voice undo: timed out after {args.run_timeout:.0f}s")
-            else:
-                rec["error"] = f"run timed out after {args.run_timeout:.0f}s"
-        except Exception as e:  # a crash in one run is recorded; the next run still goes ahead
-            rec["error"] = scrub(f"crashed: {type(e).__name__}: {e}", args.url)
-        rec["secs"] = round(time.monotonic() - t0, 1)
-        if rec.get("report"):
-            lat = rec["report"].get("latency_s") or {}
-            rec["latency_s"] = {k: lat.get(v) for k, (v, _) in LATENCY.items()}
-            rec["cost_inr"] = (rec["report"].get("cost") or {}).get("total_inr")
-        if args.reset_cmd:
-            rec["cleanup"] = await run_reset(args.reset_cmd, args.run_timeout)
-        elif rec.get("executed") and "cleanup" not in rec:
-            rec["cleanup"] = "voice undo: not reached (run failed after the change); restore the ad sets by hand"
+        rec = await _measure_run(i, args, Runner)
         runs.append(rec)
         write(out, summarise(runs, args, complete=False))
-        lat = rec.get("latency_s") or {}
-        print(f"[{i}/{args.runs}] {'OK  ' if rec['ok'] else 'FAIL'} {rec['secs']:>6}s"
-              + (f"  answer {lat.get('first_answer_s')}s · proposal {lat.get('question_to_proposal_s')}s · "
-                 f"yes->verified {lat.get('yes_to_verified_s')}s · ₹{rec.get('cost_inr')}" if rec["ok"] else
-                 f"  {rec.get('error')}")
-              + (f"  [{rec['cleanup']}]" if rec.get("cleanup") else ""), flush=True)
+        print(_progress_line(i, args, rec), flush=True)
         if (not args.reset_cmd and rec.get("executed")
                 and not str(rec.get("cleanup", "")).startswith(("voice undo: DONE", "voice undo: PARTIAL"))):
             # The ad sets may still be paused: every later run would find nothing to pause. Stop here.
@@ -427,7 +443,7 @@ async def amain(args: argparse.Namespace) -> int:
             break
         if i < args.runs:
             quota = any(h in (rec.get("error") or "").lower() for h in QUOTA_HINTS)
-            await asyncio.sleep(30 if quota else args.gap)  # back off once on a quota error
+            await asyncio.sleep(QUOTA_BACKOFF_S if quota else args.gap)  # back off once on a quota error
     summary = summarise(runs, args, complete=True)
     write(out, summary)
     print()

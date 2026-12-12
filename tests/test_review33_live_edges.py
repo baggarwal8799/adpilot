@@ -46,3 +46,23 @@ def test_yes_then_wait_with_a_negative_or_alone_still_cancels(text):
 
 def test_yes_then_wait_question_is_never_a_yes():
     assert classify("Haan, wait, what? Yes pause them", "PAUSE", count=3).verdict != "AFFIRM"
+
+
+@pytest.mark.parametrize("text", ["रुको, पहले बताओ Hair Care का इस हफ्ते क्या हाल है?",
+                                  "ruko, pehle batao Hair Care ka is hafte kya haal hai?",
+                                  "wait, before that, how is Hair Care doing?", "रुकिए, पहले बताइए कितना spend हुआ?"])
+def test_wait_first_tell_me_keeps_the_proposal_open(text):
+    """QA live run, 12 Dec: these cancelled the pending pause, so the buyer's later yes changed nothing."""
+    for ctx in ({"action": "PAUSE", "count": 3}, {"action": "SET_BUDGET", "count": 2}):
+        assert classify(text, **ctx).verdict == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("text", ["ruko pehle batao kitna bachega, haan kar do", "wait, before that, how much? ok do it"])
+def test_wait_first_tell_me_is_never_a_yes(text):
+    assert classify(text, "PAUSE", count=3).verdict != "AFFIRM"
+
+
+@pytest.mark.parametrize("text", ["ruko, pehle batao, nahi rehne do", "ruko, mat karo, pehle batao", "ruko abhi",
+                                  "wait, first pause them"])
+def test_wait_first_with_a_no_or_no_question_still_cancels(text):
+    assert classify(text, "PAUSE", count=3).verdict == "DENY"

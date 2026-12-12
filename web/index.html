@@ -22,14 +22,13 @@
       </li>
       <li><span class="sr-only">Model </span><span id="chip-model">–</span></li>
       <li>Meta: <span id="chip-meta">–</span></li>
-      <li>Google Ads: <span id="chip-gads">–</span></li>
       <li>Data: <span id="chip-data">–</span></li>
       <li>As of <span id="chip-asof">–</span></li>
     </ul>
   </header>
 
   <p class="data-note" id="data-note">
-    <strong>Demo data.</strong> Ad performance is simulated: 151 days, 12 campaigns, no real spend. Dates move
+    <strong>Demo data.</strong> Ad performance is simulated: 180 days, 8 campaigns, no real spend. Dates move
     forward each day, so the latest day is always yesterday. <span id="data-note-actions">Pause and resume never
     touch live ads.</span> <span id="data-note-reset" hidden>Shared demo: when you close the page, any change you made is put back, so the next person starts fresh.</span>
   </p>
@@ -97,12 +96,26 @@
               <li><button type="button" class="try-q" data-q="Wedding Season Sale ka ROAS kal kyun gira?">
                 <span class="try-text">Wedding Season Sale ka ROAS kal kyun gira?</span><span class="try-note">Hinglish</span>
               </button></li>
+              <li><button type="button" class="try-q" data-q="What broke overnight?">
+                <span class="try-text">What broke overnight?</span><span class="try-note">Morning brief and fix plan</span>
+              </button></li>
               <li><button type="button" class="try-q" data-q="Undo karo">
                 <span class="try-text">Undo karo</span><span class="try-note">Reverses the last change</span>
               </button></li>
             </ul>
-            <p class="welcome-rule">Nothing changes on Meta or Google Ads until you say yes.</p>
+            <p class="welcome-rule">Nothing changes on Meta until you say yes.</p>
           </div>
+        </div>
+      </article>
+
+      <article class="card plan" id="plan" aria-labelledby="plan-title" hidden>
+        <div class="card-head">
+          <h2 id="plan-title">Fix plan</h2>
+          <span class="card-aside" id="plan-aside"></span>
+        </div>
+        <div class="card-body" id="plan-body">
+          <div id="plan-brief"></div>
+          <div id="plan-list"></div>
         </div>
       </article>
 

@@ -1,21 +1,22 @@
-"""Platform-neutral types shared by the Meta and Google Ads clients."""
+"""Types for the ad platform client (Meta), kept behind a small protocol so tests can use fakes."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-Platform = Literal["meta", "google_ads"]
+Platform = Literal["meta"]
 Status = Literal["ACTIVE", "PAUSED", "OTHER"]
 ErrorKind = Literal["auth", "permission", "not_found", "rate_limit", "invalid", "server", "network", "unsupported", "unknown"]
 
 
 @dataclass
 class AdObject:
-    """A Meta ad set or a Google Ads ad group, normalised.
+    """A Meta ad set, normalised.
 
-    status: ACTIVE / PAUSED / OTHER (Google ENABLED -> ACTIVE; DELETED, ARCHIVED, REMOVED -> OTHER).
+    status: ACTIVE / PAUSED / OTHER (DELETED, ARCHIVED and the like -> OTHER).
     daily_budget_minor: budget in minor units (paise), None when the object has no own budget.
     """
+
     platform: Platform
     id: str
     name: str
@@ -28,6 +29,8 @@ class AdObject:
 
 @dataclass
 class PlatformError(Exception):
+    """A failed platform call, classified (kind, transient, outcome_unknown) so the gate can decide what to do."""
+
     platform: Platform
     kind: ErrorKind
     message: str
@@ -46,6 +49,8 @@ class PlatformError(Exception):
 
 
 class AdPlatform(Protocol):
+    """What the gate and tools need from an ad platform. MetaClient is the implementation; tests use fakes."""
+
     platform: Platform
 
     async def list_ad_sets(self) -> list[AdObject]: ...

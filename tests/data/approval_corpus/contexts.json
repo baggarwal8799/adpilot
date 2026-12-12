@@ -1,0 +1,44 @@
+{
+ "PAUSE3": {
+  "action": "PAUSE",
+  "count": 3
+ },
+ "PAUSE1": {
+  "action": "PAUSE",
+  "count": 1
+ },
+ "ACT2": {
+  "action": "ACTIVATE",
+  "count": 2
+ },
+ "CUT1": {
+  "action": "SET_BUDGET",
+  "direction": "DOWN",
+  "count": 1
+ },
+ "RAISE1": {
+  "action": "SET_BUDGET",
+  "direction": "UP",
+  "count": 1
+ },
+ "SHIFT2": {
+  "action": "SET_BUDGET",
+  "count": 2
+ },
+ "UNDO_ACT1": {
+  "action": "PAUSE",
+  "undo": true,
+  "count": 1
+ },
+ "UNDO_CUT1": {
+  "action": "SET_BUDGET",
+  "direction": "UP",
+  "undo": true,
+  "count": 1
+ },
+ "UNDO_SHIFT2": {
+  "action": "SET_BUDGET",
+  "undo": true,
+  "count": 2
+ }
+}

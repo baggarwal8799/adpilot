@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,12 +20,17 @@ from .config import IST, Settings
 
 log = logging.getLogger(__name__)
 
+RECENT_KEPT = 200  # records kept in memory for the UI
+
 
 def now_ist_iso() -> str:
+    """The current time in IST, to the millisecond (every timestamp a user sees is IST)."""
     return datetime.now(IST).isoformat(timespec="milliseconds")
 
 
 class AuditLog:
+    """Writes audit records to the configured backend and fans each one out to live listeners."""
+
     def __init__(self, settings: Settings, firestore_client: Any | None = None):
         self.backend = settings.audit_backend
         self.path = Path(settings.audit_path)
@@ -32,7 +38,7 @@ class AuditLog:
         self._fs = firestore_client
         self._lock = asyncio.Lock()
         self.recent: list[dict] = []  # in-memory tail for the UI
-        self.listeners: list = []  # async callables(record) — e.g. push to the browser
+        self.listeners: list[Callable[[dict], Awaitable[None]]] = []  # e.g. push each record to the browser
         if self.backend == "firestore" and self._fs is None:
             from google.cloud import firestore  # imported lazily: not needed locally
 
@@ -41,6 +47,7 @@ class AuditLog:
             raise ValueError(f"AUDIT_BACKEND must be jsonl or firestore, got {self.backend!r}")
 
     async def write(self, event: str, **fields: Any) -> dict:
+        """Append one record and return it (with "audit_write_error" set if the backend failed)."""
         rec = {"id": uuid.uuid4().hex, "event": event, "at_ist": now_ist_iso(), **fields}
         try:
             if self.backend == "jsonl":
@@ -52,7 +59,7 @@ class AuditLog:
             log.error("audit write failed: %s", e)
             rec["audit_write_error"] = type(e).__name__
         self.recent.append(rec)
-        del self.recent[:-200]
+        del self.recent[:-RECENT_KEPT]
         for fn in list(self.listeners):
             try:
                 await fn(rec)
@@ -78,6 +85,7 @@ class AuditLog:
             return list(self.recent[-limit:])
 
     def _tail_jsonl(self, limit: int) -> list[dict]:
+        """The last `limit` parseable records of the JSONL file (a torn last line is skipped)."""
         if not self.path.exists():
             return []
         lines = self.path.read_text(encoding="utf-8").splitlines()[-limit:]
@@ -90,6 +98,7 @@ class AuditLog:
         return out
 
     def _append_jsonl(self, rec: dict) -> None:
+        """Append one line and fsync, so a crash right after an action still leaves its record on disk."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(rec, ensure_ascii=False, default=str)
         with open(self.path, "a", encoding="utf-8") as f:

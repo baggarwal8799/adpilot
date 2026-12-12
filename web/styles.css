@@ -487,6 +487,62 @@ h2 { font: 600 13px/1.35 var(--font); }
 .row-cause-tag { margin-left: 8px; font-size: 12px; font-weight: 600; color: var(--red); }
 .row-stable td { color: var(--muted); }
 .cell-bad { color: var(--red); font-weight: 600; }
+.chg-down { color: var(--red); }
+.chg-up { color: var(--green); }
+
+/* ------------------------------------------------------------------ breakdown share bars and tags */
+.table td.col-share { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.bar {
+  display: inline-block;
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--sunk);
+  overflow: hidden;
+}
+.bar-fill { display: block; height: 100%; background: var(--accent); }
+.row-cause .bar-fill { background: var(--red); }
+.tag-leak, .tag-strong { margin-left: 8px; font-weight: 600; }
+.tag-leak { color: var(--red); }
+.tag-strong { color: var(--green); }
+
+/* ------------------------------------------------------------------ fix plan and morning brief */
+.plan { flex: 0 1 auto; }
+.plan[hidden] { display: none; }
+.brief-account { font-size: 14px; margin-bottom: 8px; }
+.brief-group { margin-bottom: 8px; }
+.brief-head { font: 600 12px/1.4 var(--font); color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; }
+.brief-list, .fix-list { list-style: none; margin: 0; padding: 0; }
+.brief-list li, .fix {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 13px;
+}
+.brief-list li:last-child, .fix:last-child { border-bottom: 0; }
+.brief-text, .fix-main { flex: 1; min-width: 0; }
+.brief-meta { display: flex; align-items: baseline; gap: 8px; color: var(--muted); white-space: nowrap; }
+.fix-id { font-weight: 600; color: var(--faint); min-width: 2.2em; }
+.fix-title { display: block; font-weight: 500; }
+.fix-sub { display: block; font-size: 12px; color: var(--muted); }
+.chip {
+  display: inline-block;
+  padding: 0 7px;
+  border: 1px solid var(--grey-line);
+  border-radius: 10px;
+  background: var(--grey-bg);
+  color: var(--grey);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.chip-id { color: var(--ink); }
+.chip-open { color: var(--accent-deep); background: var(--accent-bg); border-color: var(--accent-line); }
+.chip-waiting, .chip-partial { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-line); }
+.chip-done { color: var(--green); background: var(--green-bg); border-color: var(--green-line); }
+.chip-failed { color: var(--red); background: var(--red-bg); border-color: var(--red-line); }
 
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; font-size: 13px; margin: 0; }
 .kv dt { color: var(--muted); }
@@ -730,6 +786,8 @@ h2 { font: 600 13px/1.35 var(--font); }
   .approval { order: 2; }
   .approval[data-state="NONE"] { order: 4; }
   .findings { order: 3; }
+  .plan { order: 3; }
+  .table .bar { display: none; }
   .pane-side { order: 5; flex-direction: column; }
   .log-list { max-height: 60vh; }
   .f-figures { gap: 0 22px; }

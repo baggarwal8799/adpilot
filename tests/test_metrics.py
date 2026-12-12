@@ -39,7 +39,8 @@ def test_cost_and_report():
 
 def test_mark_first_wins_and_bad_stage():
     c = Cycle(id="c", model="m", started_wall_ist="x")
-    c.mark("question_end", at=1.0); c.mark("question_end", at=2.0)
+    c.mark("question_end", at=1.0)
+    c.mark("question_end", at=2.0)
     assert c.marks["question_end"] == 1.0
     import pytest
     with pytest.raises(ValueError):

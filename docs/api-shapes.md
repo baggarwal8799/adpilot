@@ -1,8 +1,7 @@
-# Shape spec for mocking the real Meta Marketing API and Google Ads API (researched 2026-12-04)
+# Shape spec for mocking the real Meta Marketing API (researched 2026-12-04)
 
-All facts below come from official pages I fetched today. Anything marked **[UNCONFIRMED]** I could not find in an official doc, so verify it on the first real call. Two findings change the design:
+All facts below come from official pages I fetched today. Anything marked **[UNCONFIRMED]** I could not find in an official doc, so verify it on the first real call. One finding changes the design:
 
-- **Google sunset developer tokens on 9 Sep 2026.** The `developer-token` header is now optional and ignored, and access levels now belong to your Google Cloud project.
 - **Meta's sandbox account cannot create ads or ad creatives.** Campaigns and ad sets work. Whether it returns insights depends on which Meta page you read (see A2).
 
 ---
@@ -121,90 +120,10 @@ Rate-limiting sources:
 
 ---
 
-## PART B: Google Ads API
-
-### B1. Version and base URL
-- The latest is **v26**: v26 came out 14 Oct 2026, v26.1 on 28 Oct and v26.2 on 11 Nov. v26 sunsets in Nov 2027. v27 is due in Jan 2027.
-- The REST path uses the major version only, `/v26`. Minor versions can't be called directly.
-- Base URL: `https://googleads.googleapis.com/v26/`
-- https://developers.google.com/google-ads/api/docs/sunset-dates
-
-### B2. Test accounts and authentication
-- **Creating test accounts:**
-  - Click "Create a test manager account" while signed in with a Google account that isn't linked to a production manager.
-  - Inside it, go to **Accounts** and then **Create new account**. Client accounts created there are test accounts automatically.
-  - A test hierarchy holds up to 50 accounts.
-  - Test accounts can't serve ads, and "impressions, conversions, or cost data are empty."
-  - They can't test bid simulations, conversion uploads or billing.
-  - https://developers.google.com/google-ads/api/docs/best-practices/test-accounts
-- **Access is immediate:** once you enable the Google Ads API in a Cloud project, that project has **Test** access. Test access reaches test accounts only, at 15,000 operations a day. The other levels are Explorer, Basic and Standard. https://developers.google.com/google-ads/api/docs/api-policy/access-levels
-- **Developer tokens:** "We are sunsetting developer tokens." Sending one is "optional and ignored by the API servers," and a future major version will reject them. Access is now managed on the Cloud Console's Google Ads API Overview page. https://developers.google.com/ads/blog/posts/2026/09/new-onboarding-experience-for-google-ads-api
-  - The mock should accept `developer-token` but must not depend on it.
-- **OAuth:**
-  - Scope: `https://www.googleapis.com/auth/adwords`.
-  - Header: `Authorization: Bearer <access_token>`.
-  - `login-customer-id` is needed only when you authenticate as a manager account. For a test client reached through the test manager, set it to the manager's 10-digit ID.
-  - Sources: https://developers.google.com/google-ads/api/rest/auth and the test-accounts page.
-  - Headers in the official curl examples: `Content-Type: application/json`, `login-customer-id`, `Authorization: Bearer`. https://developers.google.com/google-ads/api/rest/examples
-
-### B3. Requests and responses
-**Search: `POST /v26/customers/{cid}/googleAds:search`**
-- Body: `{"query":"SELECT ad_group.id, ad_group.name, ad_group.status, campaign.id FROM ad_group WHERE ad_group.status != 'REMOVED'","pageToken":"…"}`
-- Response: `{"results":[…GoogleAdsRow…],"nextPageToken":"…","fieldMask":"adGroup.id,adGroup.name,adGroup.status,campaign.id"}`. Response field names are camelCase.
-- Pages are a fixed 10,000 rows. `nextPageToken` is present only when more rows exist.
-- `searchStream` returns the whole result as a **JSON array of batches** and takes no `pageToken`.
-- https://developers.google.com/google-ads/api/rest/common/search
-- The response may also carry `totalResultsCount`, `summaryRow`, `queryResourceConsumption` and `metricAttributes[]`. https://developers.google.com/google-ads/api/reference/rpc/v26/SearchGoogleAdsResponse
-- **[UNCONFIRMED, my inference from the proto3 JSON mapping]** A row looks like `{"adGroup":{"resourceName":"customers/123/adGroups/456","id":"456","name":"…","status":"PAUSED"}}`, with int64 IDs as strings and enums as names (ENABLED, PAUSED, REMOVED).
-
-**Mutate: `POST /v26/customers/{cid}/adGroups:mutate`**
-- The path follows the documented `…/campaigns:mutate` pattern. https://developers.google.com/google-ads/api/rest/common/mutate
-- Body:
-  ```json
-  {"operations":[{"update":{"resourceName":"customers/{cid}/adGroups/{id}","status":"PAUSED"},"updateMask":"status"}],
-   "partialFailure":false,"validateOnly":false,"responseContentType":"RESOURCE_NAME_ONLY"}
-  ```
-  - `partialFailure` defaults to false, which runs everything as one transaction.
-  - `validateOnly` "validated but not executed. Only errors are returned."
-  - https://developers.google.com/google-ads/api/reference/rpc/v26/MutateAdGroupsRequest
-- Response: `{"results":[{"resourceName":"customers/{cid}/adGroups/{id}"}],"partialFailureError":{…}}`.
-  - `adGroup` appears in each result only with `MUTABLE_RESOURCE`.
-  - `partialFailureError` appears only when `partialFailure` is true and the errors are inside operations. Auth errors still come back as a top-level error.
-  - Sources: https://developers.google.com/google-ads/api/reference/rpc/v26/MutateAdGroupsResponse and https://developers.google.com/google-ads/api/reference/rpc/v26/MutateAdGroupResult
-
-### B4. Errors
-- **REST wire shape:** `{"error":{"code":<HTTP code>,"message":"…","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure","errors":[{"errorCode":{"requestError":"REQUIRED_FIELD_MISSING"},"message":"…","location":{"fieldPathElements":[{"fieldName":"operations","index":0},…]}}],"requestId":"…"}]}}`
-  - `error.code` holds the **HTTP** status, not the gRPC number. https://google.aip.dev/193
-  - The GoogleAdsFailure and errorCode content comes from https://developers.google.com/google-ads/api/docs/best-practices/understand-api-errors and https://developers.google.com/google-ads/api/docs/get-started/handle-errors. Those pages show the inner `google.rpc.Status` with gRPC code 3.
-- **Status mapping:**
-
-| HTTP | Status |
-|---|---|
-| 400 | INVALID_ARGUMENT |
-| 401 | UNAUTHENTICATED |
-| 403 | PERMISSION_DENIED |
-| 429 | RESOURCE_EXHAUSTED |
-| 500 | INTERNAL |
-| 503 | UNAVAILABLE |
-| 504 | DEADLINE_EXCEEDED |
-
-  Source: understand-api-errors page above.
-- **Bad OAuth token:** 401 with message "Request had invalid authentication credentials…", status UNAUTHENTICATED and details `@type google.rpc.DebugInfo`. That example has no GoogleAdsFailure. https://developers.google.com/google-ads/api/docs/best-practices/troubleshooting
-- **Error codes to mock:**
-  - **`authenticationError`:** OAUTH_TOKEN_INVALID, NOT_ADS_USER, CUSTOMER_NOT_FOUND. https://developers.google.com/google-ads/api/docs/get-started/common-errors
-  - **`authorizationError`:** USER_PERMISSION_DENIED (missing or wrong `login-customer-id`), CUSTOMER_NOT_ENABLED, CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION. DEVELOPER_TOKEN_NOT_APPROVED is now deprecated. https://developers.google.com/google-ads/api/reference/rpc/v26/AuthorizationErrorEnum.AuthorizationError
-  - **`quotaError`:** RESOURCE_EXHAUSTED ("Too many requests") and RESOURCE_TEMPORARILY_EXHAUSTED. https://developers.google.com/google-ads/api/reference/rpc/v26/QuotaErrorEnum.QuotaError
-  - **`fieldMaskError`, `requestError` and others:** see the list of errors that `MutateAdGroups` can throw. https://developers.google.com/google-ads/api/reference/rpc/v26/AdGroupService/MutateAdGroups.md.txt
-- **Test-only project calling a production account:** you get `AuthorizationError.CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` in v25 and later, or `ACTION_NOT_PERMITTED` in v24 and earlier. (test-accounts page)
-  - **[UNCONFIRMED]** The HTTP status is probably 403 PERMISSION_DENIED.
-
----
-
 ### Things to check on the first real call
 1. Whether Meta's sandbox returns insights (the two Meta pages disagree).
 2. Whether `POST /act_x/campaigns` returns `success` alongside `id`.
 3. Meta's HTTP status for each error code.
 4. Whether Meta accepts a JSON body and a Bearer header.
-5. The HTTP status for `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION`.
 
-For a mock, record the real responses from the first sandbox and test-account calls and replay them.
+For a mock, record the real responses from the first sandbox calls and replay them.

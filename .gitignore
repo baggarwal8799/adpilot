@@ -57,3 +57,6 @@ scripts/package.sh
 scripts/cloud_handoff.sh
 scripts/fill_docs_numbers.py
 scripts/make_video.py
+
+# Demo-video pipeline (build-machine tooling, like scripts/make_video.py)
+video/

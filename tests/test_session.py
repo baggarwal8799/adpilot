@@ -767,3 +767,39 @@ async def test_resend_window_expires(mk):
     await sess._on_message(heard("Hello."))
     await sess._on_message(msg(turn_complete=True))
     assert user_finals(sent) == ["Hello.", "Hello."]
+
+
+@pytest.mark.parametrize("kind", ["drilldown", "breakdown", "brief", "plan"])
+async def test_new_screens_reach_the_browser_as_their_own_message(mk, kind):
+    sess, _, _, sent = mk()
+    payload = {"title": "x", "rows": []}
+    await getattr(sess, f"on_{kind}")(payload)
+    assert sent[-1] == {"type": kind, kind: payload}
+
+
+async def test_a_buyer_who_switches_language_before_answering_gets_the_question_in_the_new_one(mk):
+    """QA rerun (12 Dec, Q11): the question is built when proposed; a typed turn in another language carries it again,
+    built now in that language, so a re-ask matches the buyer. Same language: nothing added."""
+    from adpilot.language import detect_language
+    from adpilot.tools import confirm_line
+
+    sess, gate, clock, _ = mk()
+    sess.tools.buyer_language = "en"
+
+    def note(text):
+        sess.tools.buyer_language = detect_language(text) or sess.tools.buyer_language
+        return sess.tools.buyer_language
+
+    sess.tools.note_buyer_text = note
+    p = await gate.propose([ItemSpec("meta", "1", "PAUSE")], "r")
+    clock.t = 1.0
+    await sess._on_message(reply_audio())  # AdPilot asks, in English
+    clock.t = 4.0
+    await sess.on_client_json({"type": "text", "text": "which ones exactly?"})
+    clock.t = 6.0
+    await sess.on_client_json({"type": "text", "text": "ye kitna kharch kar raha hai?"})
+    texts = [kw["turns"].parts[0].text for kind, kw in sess.live.sent if kind == "client_content"]
+    assert "if you ask again" not in texts[0]
+    hinglish = confirm_line(p, "hinglish", sess.s)
+    assert f'if you ask again, say exactly: "{hinglish}"' in texts[1] and "buyer language: Hinglish" in texts[1]
+    assert p.state == "PENDING"

@@ -1,4 +1,4 @@
-"""HTTP plumbing shared by the Meta and Google Ads clients: the retry policy, network-error mapping and log redaction.
+"""HTTP plumbing for the Meta client: the retry policy, network-error mapping and log redaction.
 
 Retry policy: a transient failure is retried at most twice, after 0.5 s and 1.5 s.
 What may be retried depends on the kind of call:
@@ -33,6 +33,8 @@ T = TypeVar("T")
 
 
 class Call(enum.Enum):
+    """The kind of platform call, which decides what may be retried (see the module docstring)."""
+
     READ = "read"
     IDEMPOTENT_WRITE = "idempotent_write"
     CREATE = "create"
@@ -43,6 +45,7 @@ class Call(enum.Enum):
 
 
 def _may_retry(call: Call, err: PlatformError) -> bool:
+    """A transient error that cannot have applied a change twice (never a 5xx on a CREATE)."""
     if not err.transient or err.outcome_unknown:
         return False
     return call is not Call.CREATE or err.kind != "server"

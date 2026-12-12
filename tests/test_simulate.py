@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import pytest
 
 from adpilot.data.catalog import Catalog, CatalogError, catalog_from_scenario, load_catalog
-from adpilot.data.schema import COLUMN_NAMES
+from adpilot.data.schema import PERF_TABLE
 from adpilot.data.simulate import generate_rows
 
 # Demo day; a window that ends on a month boundary (yesterday = 30 Nov); a window that crosses New Year.
@@ -23,9 +23,7 @@ def catalog() -> Catalog:
 
 
 def _roles(catalog: Catalog) -> dict[str, str]:
-    roles = {a["id"]: a["role"] for c in catalog["meta"]["campaigns"] for a in c["adsets"]}
-    roles.update({g["id"]: g["role"] for c in catalog["google_ads"]["campaigns"] for g in c["ad_groups"]})
-    return roles
+    return {a["id"]: a["role"] for c in catalog["meta"]["campaigns"] for a in c["adsets"]}
 
 
 def _culprits(catalog: Catalog) -> list[dict]:
@@ -59,11 +57,11 @@ def test_dates_cover_window_and_never_include_as_of(generated, catalog):
 def test_rows_match_the_table_schema(generated):
     _, rows = generated
     for r in rows:
-        assert tuple(r) == COLUMN_NAMES
+        assert tuple(r) == PERF_TABLE.column_names
         assert r["currency"] == "INR"
         assert isinstance(r["impressions"], int) and isinstance(r["clicks"], int) and isinstance(r["purchases"], int)
         assert round(r["spend"], 2) == r["spend"] and round(r["revenue"], 2) == r["revenue"]
-        assert (r["creative_id"] is None) == (r["platform"] == "google_ads")
+        assert r["platform"] == "meta" and r["creative_id"]
 
 
 def test_one_row_per_object_per_day(generated):
@@ -115,7 +113,7 @@ def test_healthy_objects_are_stable(generated, catalog):
     for r in rows:
         by_obj[r["adset_id"]].append(r)
     healthy = [i for i, role in roles.items() if role == "healthy"]
-    assert len(healthy) == 20  # 8 + the 12 of the four campaigns created on Meta on 5 Dec
+    assert len(healthy) == 35  # 5 in the first two campaigns + 30 in the six joined since (2 added on 12 Dec)
     dips = {str(c["id"]): [(int(e["to_offset"]), int(e["from_offset"])) for e in c.get("events") or ()]
             for c in catalog["meta"]["campaigns"]}  # Hair Care's one-off pixel outage, 26-27 days ago
     for obj_id in healthy:
@@ -132,7 +130,7 @@ def test_healthy_objects_are_stable(generated, catalog):
 def test_weak_stable_is_consistently_below_its_campaign_and_did_not_drop(generated, catalog):
     as_of, rows = generated
     weak = [i for i, role in _roles(catalog).items() if role == "weak_stable"]
-    assert len(weak) == 3  # two Meta ad sets (ao_adv, hc_open), one Google ad group
+    assert len(weak) == 2  # ao_adv, hc_open (bc_tier2 is low but healthy: it sits too close to the 0.65 floor)
     for obj_id in weak:
         own = [r for r in rows if r["adset_id"] == obj_id]
         campaign = [r for r in rows if r["campaign_id"] == own[0]["campaign_id"]]
@@ -157,17 +155,9 @@ def test_festive_ramp_lifts_year_end_delivery(generated):
 
 def test_spend_never_exceeds_125_percent_of_budget(generated, catalog):
     _, rows = generated
-    meta_budget = {a["id"]: a["daily_budget_minor"] / 100 for c in catalog["meta"]["campaigns"] for a in c["adsets"]}
-    google_budget = {c["id"]: c["daily_budget_minor"] / 100 for c in catalog["google_ads"]["campaigns"]}
-    google_spend: dict[tuple[str, str], float] = defaultdict(float)
+    budget = {a["id"]: a["daily_budget_minor"] / 100 for c in catalog["meta"]["campaigns"] for a in c["adsets"]}
     for r in rows:
-        assert r["spend"] > 0
-        if r["platform"] == "meta":
-            assert r["spend"] <= 1.25 * meta_budget[r["adset_id"]]
-        else:
-            google_spend[(r["date"], r["campaign_id"])] += r["spend"]
-    for (_, campaign_id), spend in google_spend.items():
-        assert spend <= 1.25 * google_budget[campaign_id]
+        assert 0 < r["spend"] <= 1.25 * budget[r["adset_id"]]
 
 
 def test_funnel_ratios_are_plausible(generated):
@@ -224,11 +214,10 @@ def test_days_must_be_positive(catalog):
 def test_scenario_catalog_has_stable_unique_numeric_ids(catalog):
     again = catalog_from_scenario()
     ids = [a["id"] for c in catalog["meta"]["campaigns"] for a in c["adsets"]]
-    ids += [c["id"] for c in catalog["meta"]["campaigns"] + catalog["google_ads"]["campaigns"]]
-    ids += [g["id"] for c in catalog["google_ads"]["campaigns"] for g in c["ad_groups"]]
-    assert len(ids) == len(set(ids)) == 34  # 22 ad sets + 8 campaigns + 4 ad groups
+    ids += [c["id"] for c in catalog["meta"]["campaigns"]]
+    assert len(ids) == len(set(ids)) == 50  # 42 ad sets + 8 campaigns
     assert all(i.isdigit() for i in ids)
-    assert again["meta"] == catalog["meta"] and again["google_ads"] == catalog["google_ads"]
+    assert again["meta"] == catalog["meta"]
     ds_w = catalog["meta"]["campaigns"][0]["adsets"][0]
     assert ds_w["daily_budget_minor"] == 1_600_000 and ds_w["prev_creative"] == "WS-VID-04"
     assert "prev_creative" not in catalog["meta"]["campaigns"][0]["adsets"][3]
@@ -249,16 +238,46 @@ def test_rename_from_diwali_keeps_every_number(catalog):
     """The Diwali Sale -> Wedding Season Sale rename changed names only: a catalog still carrying the old names (one
     seeded before the rename) simulates exactly the same numbers."""
     old = copy.deepcopy(catalog)
-    old_names = {"Wedding Season Sale": "Diwali Sale", "Search - Wedding Gifting": "Search - Diwali Gifting"}
-    for p in ("meta", "google_ads"):
-        for c in old[p]["campaigns"]:
-            c["name"] = old_names.get(c["name"], c["name"])
-            for a in c.get("adsets", []):
-                a["name"] = a["name"].replace("WS | ", "DS | ")
-                for k in ("creative", "prev_creative"):
-                    if k in a:
-                        a[k] = a[k].replace("YE-", "DIW-")
+    old_names = {"Wedding Season Sale": "Diwali Sale"}
+    for c in old["meta"]["campaigns"]:
+        c["name"] = old_names.get(c["name"], c["name"])
+        for a in c["adsets"]:
+            a["name"] = a["name"].replace("WS | ", "DS | ")
+            for k in ("creative", "prev_creative"):
+                if k in a:
+                    a[k] = a[k].replace("YE-", "DIW-")
     numbers = ("spend", "revenue", "impressions", "clicks", "purchases")
     for as_of in AS_OFS:
         new_rows, old_rows = generate_rows(catalog, as_of), generate_rows(old, as_of)
         assert [[r[k] for k in numbers] for r in new_rows] == [[r[k] for k in numbers] for r in old_rows]
+
+
+# ---------------------------------------------------------------- the newer roles
+
+
+def _by_key(catalog: Catalog, key: str) -> dict:
+    return next(a for c in catalog["meta"]["campaigns"] for a in c["adsets"] if a["key"] == key)
+
+
+def test_fatiguing_ad_set_decays_over_the_last_three_weeks_only(generated, catalog):
+    as_of, rows = generated
+    ks = _by_key(catalog, "ks_viewers")
+    assert ks["role"] == "fatiguing"
+    own = {(as_of - date.fromisoformat(r["date"])).days: r for r in rows if r["adset_id"] == ks["id"]}
+    def roas(lo: int, hi: int) -> float:
+        return _sum_roas([own[k] for k in range(lo, hi + 1)])
+    def ctr(lo: int, hi: int) -> float:
+        return sum(own[k]["clicks"] for k in range(lo, hi + 1)) / sum(own[k]["impressions"] for k in range(lo, hi + 1))
+    assert abs(roas(22, 30) / 3.0 - 1) <= 0.04  # before the window: its base ROAS
+    assert 0.5 <= own[1]["revenue"] / own[1]["spend"] / 3.0 <= 0.6  # x0.55 yesterday
+    assert roas(1, 7) / roas(15, 21) <= 0.75 and ctr(1, 7) / ctr(15, 21) <= 0.82
+
+
+def test_capped_ad_set_spends_its_whole_budget_with_no_festive_ramp(generated, catalog):
+    _, rows = generated
+    bc = _by_key(catalog, "bc_past")
+    assert bc["role"] == "capped"
+    budget = bc["daily_budget_minor"] / 100
+    own = [r for r in rows if r["adset_id"] == bc["id"]]
+    assert all(0.97 <= r["spend"] / budget <= 1.01 for r in own)
+    assert 4.6 <= _sum_roas(own) <= 5.2

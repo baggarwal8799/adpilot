@@ -16,10 +16,11 @@ Every other method (seeding, campaigns...) is passed straight through to the wra
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -27,6 +28,10 @@ from .base import AdObject, AdPlatform
 
 
 class SnapshotPlatform:
+    """An AdPlatform that wraps another and answers single ad set reads from a short-lived account snapshot."""
+
+    WRITE_WAIT_S = 5.0  # a read-back waits (at most this long) for the other writes running now, to share one read
+
     def __init__(self, inner: AdPlatform, *, ttl_s: float = 5.0, clock: Callable[[], float] = time.monotonic):
         self.inner = inner
         self.platform = inner.platform
@@ -44,7 +49,6 @@ class SnapshotPlatform:
         self._writing = 0
         self._idle = asyncio.Event()
         self._idle.set()
-    WRITE_WAIT_S = 5.0  # a read-back waits (at most this long) for the other writes running now, to share one read
 
     def __getattr__(self, name: str) -> Any:  # seeding helpers, campaigns, ad account...
         return getattr(self.inner, name)
@@ -63,20 +67,22 @@ class SnapshotPlatform:
         after = self._written.get(oid, 0)
         if after == math.inf:  # a write to it is under way: no snapshot can be trusted for it
             return await self.inner.get_ad_set(oid)
-        fresh = self._snap is not None and self._snap_seq > after and self._clock() - self._snap_at <= self.ttl_s
+        fresh = self._snapshot_serves(after)
         if not fresh and after and self._writing:
             # A read-back while other changes (the rest of the same proposal) are still being written: wait for
             # them, so all the read-backs share one read. Bounded: a slow write never holds this one up for long.
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._idle.wait(), timeout=self.WRITE_WAIT_S)
-            except asyncio.TimeoutError:
-                pass
-            fresh = self._snap is not None and self._snap_seq > after and self._clock() - self._snap_at <= self.ttl_s
+            fresh = self._snapshot_serves(after)
         snap = self._snap if fresh else await self._refresh(after=after)
         obj = snap.get(oid) if snap is not None else None
         if obj is None:
             return await self.inner.get_ad_set(oid)
         return replace(obj)
+
+    def _snapshot_serves(self, after: float) -> bool:
+        """The current snapshot was started after write number `after` and has not aged out."""
+        return self._snap is not None and self._snap_seq > after and self._clock() - self._snap_at <= self.ttl_s
 
     async def _refresh(self, *, after: float, force: bool = False) -> dict[str, AdObject]:
         """A snapshot started after write number `after`: join the call in flight when it qualifies, else start one.
@@ -105,7 +111,8 @@ class SnapshotPlatform:
     async def set_daily_budget(self, object_id: str, daily_budget_minor: int) -> None:
         await self._write(str(object_id), self.inner.set_daily_budget, daily_budget_minor)
 
-    async def _write(self, oid: str, fn, value) -> None:
+    async def _write(self, oid: str, fn: Callable[[str, Any], Awaitable[None]], value: Any) -> None:
+        """Run one write, marking the object so no snapshot started before the write ends is served for it."""
         self._written[oid] = math.inf
         self._writing += 1
         self._idle.clear()

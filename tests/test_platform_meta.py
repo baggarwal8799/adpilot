@@ -22,8 +22,6 @@ from tests.platform_helpers import (
     meta_app,
 )
 
-pytestmark = pytest.mark.asyncio
-
 TARGETING = {"geo_locations": {"countries": ["IN"]}}
 OBJECT_PATH = r"^/v27\.0/\d+$"
 

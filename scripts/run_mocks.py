@@ -1,8 +1,8 @@
-"""Run both API mocks in one process: Meta Graph on 127.0.0.1:8781 and Google Ads (+ OAuth) on 127.0.0.1:8782.
+"""Run the Meta Graph API mock on 127.0.0.1:8781.
 
-    uv run python -m scripts.run_mocks [--meta-port 8781] [--google-port 8782]
+    uv run python -m scripts.run_mocks [--meta-port 8781]
 
-Ctrl-C stops both. Mock settings come from MOCK_* environment variables (see mock/meta_graph.py, mock/google_ads.py).
+Ctrl-C stops it. Mock settings come from MOCK_* environment variables (see mock/meta_graph.py).
 """
 from __future__ import annotations
 
@@ -20,12 +20,11 @@ if __package__ in (None, ""):  # run as a file: make the project importable
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mock.common import MockConnectionDropped
-from mock.google_ads import API_VERSION as GOOGLE_VERSION
-from mock.google_ads import app as google_app
 from mock.meta_graph import API_VERSION as META_VERSION
 from mock.meta_graph import app as meta_app
 
 HOST = "127.0.0.1"
+DEFAULT_META_PORT = 8781
 _TOKEN_IN_QUERY = re.compile(r"(access_token=)[^&\s\"]+")
 
 
@@ -48,25 +47,22 @@ class _MockLogFilter(logging.Filter):
         return True
 
 
-async def serve(meta_port: int, google_port: int) -> None:
-    servers = [uvicorn.Server(uvicorn.Config(meta_app, host=HOST, port=meta_port, log_level="info")),
-               uvicorn.Server(uvicorn.Config(google_app, host=HOST, port=google_port, log_level="info"))]
+async def serve(meta_port: int) -> None:
+    """Serve the mock until stopped, printing the META_GRAPH_BASE to put in .env."""
+    server = uvicorn.Server(uvicorn.Config(meta_app, host=HOST, port=meta_port, log_level="info"))
     for name in ("uvicorn.error", "uvicorn.access"):  # after uvicorn.Config, which (re)configures logging
         logging.getLogger(name).addFilter(_MockLogFilter())
     print(f"META_GRAPH_BASE=http://{HOST}:{meta_port}/{META_VERSION}")
-    print(f"GOOGLE_ADS_BASE=http://{HOST}:{google_port}/{GOOGLE_VERSION}")
-    print(f"GOOGLE_OAUTH_TOKEN_URL=http://{HOST}:{google_port}/token")
-    print(f"admin: http://{HOST}:{meta_port}/__mock__/state  http://{HOST}:{google_port}/__mock__/state", flush=True)
-    await asyncio.gather(*(server.serve() for server in servers))
+    print(f"admin: http://{HOST}:{meta_port}/__mock__/state", flush=True)
+    await server.serve()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the Meta and Google Ads API mocks.")
-    parser.add_argument("--meta-port", type=int, default=8781)
-    parser.add_argument("--google-port", type=int, default=8782)
+    parser = argparse.ArgumentParser(description="Run the Meta Graph API mock.")
+    parser.add_argument("--meta-port", type=int, default=DEFAULT_META_PORT)
     args = parser.parse_args()
-    with contextlib.suppress(KeyboardInterrupt):  # uvicorn re-raises Ctrl-C after both servers shut down cleanly
-        asyncio.run(serve(args.meta_port, args.google_port))
+    with contextlib.suppress(KeyboardInterrupt):  # uvicorn re-raises Ctrl-C after the server shuts down cleanly
+        asyncio.run(serve(args.meta_port))
 
 
 if __name__ == "__main__":

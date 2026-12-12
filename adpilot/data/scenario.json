@@ -1,85 +1,73 @@
 {
   "brand": "Veda Naturals",
   "currency": "INR",
-  "note": "Fictional brand. Roles drive the simulated performance: culprit = switched to creative WS-VID-07 two days before AS_OF and collapsed yesterday; healthy = stable; weak_stable = consistently a bit below average, NOT a drop (distractor). Keys (ds_*, g_gift) are internal and kept from the earlier campaign name so the scenario ids, and so the simulated numbers, stay the same. aliases = older names buyers may still say; they resolve to the campaign's current name.",
+  "note": "Fictional brand. Roles drive the simulated performance: culprit = switched to creative WS-VID-07 two days before AS_OF and collapsed yesterday; healthy = stable; weak_stable = consistently a bit below average, NOT a drop (distractor); fatiguing = its lead ad's frequency climbs and its CTR and ROAS decay over the last 3 weeks; capped = a high-ROAS ad set that spends its whole daily budget every day. Keys (ds_*) are internal and kept from the earlier campaign name so the scenario ids, and so the simulated numbers, stay the same. aliases = older names buyers may still say; they resolve to the campaign's current name. ads = the ad set's ads (data only, never created on Meta), primary first; an ad runs on offsets to_offset..from_offset (a missing bound is open). targeting = the only breakdown values the ad set delivers to.",
   "meta": {
     "campaigns": [
       {"key": "ds", "name": "Wedding Season Sale", "aliases": ["Diwali Sale", "Diwali", "Year-End Sale", "Year End"], "objective": "OUTCOME_SALES", "adsets": [
-        {"key": "ds_w", "name": "WS | Women 25-44 | Metros | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit"},
-        {"key": "ds_m", "name": "WS | Men 25-44 | Metros | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit"},
-        {"key": "ds_lal", "name": "WS | Lookalike 1% Buyers | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit"},
-        {"key": "ds_rt", "name": "WS | Retargeting 30d | Carousel 03", "daily_budget_inr": 10000, "creative": "WS-CAR-03", "role": "healthy"},
-        {"key": "ds_broad", "name": "WS | Broad India | Static 11", "daily_budget_inr": 12000, "creative": "WS-STA-11", "role": "healthy"},
-        {"key": "ds_gift", "name": "WS | Gifting Interests | Static 11", "daily_budget_inr": 8000, "creative": "WS-STA-11", "role": "healthy"}
+        {"key": "ds_w", "name": "WS | Women 25-44 | Metros | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit", "ads": [{"creative": "WS-VID-04"}, {"creative": "WS-VID-07", "from_offset": 2}, {"creative": "WS-STA-11"}], "targeting": {"gender": ["female"], "age": ["25-34", "35-44"], "region": ["Maharashtra", "Delhi", "Karnataka", "Tamil Nadu", "Telangana", "West Bengal"]}},
+        {"key": "ds_m", "name": "WS | Men 25-44 | Metros | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit", "ads": [{"creative": "WS-VID-04"}, {"creative": "WS-VID-07", "from_offset": 2}, {"creative": "WS-STA-11"}], "targeting": {"gender": ["male"], "age": ["25-34", "35-44"], "region": ["Maharashtra", "Delhi", "Karnataka", "Tamil Nadu", "Telangana", "West Bengal"]}},
+        {"key": "ds_lal", "name": "WS | Lookalike 1% Buyers | Video 07", "daily_budget_inr": 16000, "creative": "WS-VID-07", "prev_creative": "WS-VID-04", "role": "culprit", "ads": [{"creative": "WS-VID-04"}, {"creative": "WS-VID-07", "from_offset": 2}, {"creative": "WS-STA-11"}]},
+        {"key": "ds_rt", "name": "WS | Retargeting 30d | Carousel 03", "daily_budget_inr": 10000, "creative": "WS-CAR-03", "role": "healthy", "ads": [{"creative": "WS-CAR-03"}, {"creative": "WS-VID-04"}, {"creative": "WS-STA-11"}]},
+        {"key": "ds_broad", "name": "WS | Broad India | Static 11", "daily_budget_inr": 12000, "creative": "WS-STA-11", "role": "healthy", "ads": [{"creative": "WS-STA-11"}, {"creative": "WS-CAR-03"}]},
+        {"key": "ds_gift", "name": "WS | Gifting Interests | Static 11", "daily_budget_inr": 8000, "creative": "WS-STA-11", "role": "healthy", "ads": [{"creative": "WS-STA-11"}, {"creative": "WS-STA-12"}, {"creative": "WS-CAR-03"}, {"creative": "WS-UGC-13", "from_offset": 40}]}
       ]},
       {"key": "ao", "name": "Always-on Prospecting", "objective": "OUTCOME_SALES", "adsets": [
-        {"key": "ao_ayur", "name": "AO | Ayurveda Interest | UGC 02", "daily_budget_inr": 9000, "creative": "AO-UGC-02", "role": "healthy"},
-        {"key": "ao_yoga", "name": "AO | Yoga & Wellness | UGC 05", "daily_budget_inr": 7000, "creative": "AO-UGC-05", "role": "healthy"},
-        {"key": "ao_adv", "name": "AO | Advantage+ Audience | Static 09", "daily_budget_inr": 11000, "creative": "AO-STA-09", "role": "weak_stable"}
+        {"key": "ao_ayur", "name": "AO | Ayurveda Interest | UGC 02", "daily_budget_inr": 9000, "creative": "AO-UGC-02", "role": "healthy", "ads": [{"creative": "AO-UGC-02"}, {"creative": "AO-STA-09"}]},
+        {"key": "ao_yoga", "name": "AO | Yoga & Wellness | UGC 05", "daily_budget_inr": 7000, "creative": "AO-UGC-05", "role": "healthy", "ads": [{"creative": "AO-UGC-05"}, {"creative": "AO-UGC-02"}, {"creative": "AO-STA-31"}]},
+        {"key": "ao_adv", "name": "AO | Advantage+ Audience | Static 09", "daily_budget_inr": 11000, "creative": "AO-STA-09", "role": "weak_stable", "ads": [{"creative": "AO-STA-09"}, {"creative": "AO-UGC-05"}, {"creative": "AO-VID-32"}]}
       ]},
-      {"key": "hc", "name": "Hair Care Evergreen", "objective": "OUTCOME_SALES",
-       "events": [{"from_offset": 27, "to_offset": 26, "roas_factor": 0.6, "note": "pixel outage on the hair care landing page"}],
-       "adsets": [
-        {"key": "hc_female", "name": "HC | Female 25-44 | Reels 21", "daily_budget_inr": 7000, "creative": "HC-REL-21", "role": "healthy"},
-        {"key": "hc_male", "name": "HC | Male 25-44 | Reels 22", "daily_budget_inr": 5000, "creative": "HC-REL-22", "role": "healthy"},
-        {"key": "hc_hairfall", "name": "HC | Hair Fall Concern | Image 14", "daily_budget_inr": 6000, "creative": "HC-IMG-14", "role": "healthy"},
-        {"key": "hc_open", "name": "HC | Open Targeting | Image 14", "daily_budget_inr": 4000, "creative": "HC-IMG-14", "role": "weak_stable"}
+      {"key": "hc", "name": "Hair Care Evergreen", "objective": "OUTCOME_SALES", "events": [{"from_offset": 27, "to_offset": 26, "roas_factor": 0.6, "note": "pixel outage on the hair care landing page"}], "adsets": [
+        {"key": "hc_female", "name": "HC | Female 25-44 | Reels 21", "daily_budget_inr": 7000, "creative": "HC-REL-21", "role": "healthy", "ads": [{"creative": "HC-REL-21"}, {"creative": "HC-IMG-14"}, {"creative": "HC-UGC-33"}], "targeting": {"gender": ["female"], "age": ["25-34", "35-44"]}},
+        {"key": "hc_male", "name": "HC | Male 25-44 | Reels 22", "daily_budget_inr": 5000, "creative": "HC-REL-22", "role": "healthy", "ads": [{"creative": "HC-REL-22"}, {"creative": "HC-IMG-14"}], "targeting": {"gender": ["male"], "age": ["25-34", "35-44"]}},
+        {"key": "hc_hairfall", "name": "HC | Hair Fall Concern | Image 14", "daily_budget_inr": 6000, "creative": "HC-IMG-14", "role": "healthy", "ads": [{"creative": "HC-IMG-14"}, {"creative": "HC-REL-21"}, {"creative": "HC-VID-34", "to_offset": 30}]},
+        {"key": "hc_open", "name": "HC | Open Targeting | Image 14", "daily_budget_inr": 4000, "creative": "HC-IMG-14", "role": "weak_stable", "ads": [{"creative": "HC-IMG-14"}, {"creative": "HC-REL-22"}]},
+        {"key": "hc_scalp", "name": "HC | Scalp Care Seekers | Reels 47", "daily_budget_inr": 5000, "creative": "HC-REL-47", "role": "healthy", "ads": [{"creative": "HC-REL-47"}, {"creative": "HC-IMG-35"}]},
+        {"key": "hc_oil", "name": "HC | Hair Oil Users | UGC 48", "daily_budget_inr": 4000, "creative": "HC-UGC-48", "role": "healthy", "ads": [{"creative": "HC-UGC-48"}, {"creative": "HC-REL-21"}, {"creative": "HC-IMG-35"}]}
       ]},
       {"key": "cr", "name": "Catalog Remarketing", "objective": "OUTCOME_SALES", "adsets": [
-        {"key": "cr_cart", "name": "CR | Cart Abandoners 7d | DPA", "daily_budget_inr": 6000, "creative": "CR-DPA-01", "role": "healthy"},
-        {"key": "cr_viewers", "name": "CR | Product Viewers 14d | DPA", "daily_budget_inr": 5000, "creative": "CR-DPA-01", "role": "healthy"},
-        {"key": "cr_past", "name": "CR | Past Customers 180d | Cross-sell", "daily_budget_inr": 3000, "creative": "CR-DPA-02", "role": "healthy"}
+        {"key": "cr_cart", "name": "CR | Cart Abandoners 7d | DPA", "daily_budget_inr": 6000, "creative": "CR-DPA-01", "role": "healthy", "ads": [{"creative": "CR-DPA-01"}, {"creative": "CR-DPA-02"}]},
+        {"key": "cr_viewers", "name": "CR | Product Viewers 14d | DPA", "daily_budget_inr": 5000, "creative": "CR-DPA-01", "role": "healthy", "ads": [{"creative": "CR-DPA-01"}, {"creative": "CR-COL-36"}]},
+        {"key": "cr_past", "name": "CR | Past Customers 180d | Cross-sell", "daily_budget_inr": 3000, "creative": "CR-DPA-02", "role": "healthy", "ads": [{"creative": "CR-DPA-02"}, {"creative": "CR-STA-37"}]},
+        {"key": "cr_wish", "name": "CR | Wishlist Savers 14d | DPA", "daily_budget_inr": 3500, "creative": "CR-DPA-49", "role": "healthy", "ads": [{"creative": "CR-DPA-49"}, {"creative": "CR-DPA-01"}]},
+        {"key": "cr_eng", "name": "CR | Instagram Engagers 60d | Collection 50", "daily_budget_inr": 3000, "creative": "CR-COL-50", "role": "healthy", "ads": [{"creative": "CR-COL-50"}, {"creative": "CR-DPA-02"}, {"creative": "CR-UGC-39"}]}
       ]},
       {"key": "ks", "name": "Kumkumadi Serum Launch", "objective": "OUTCOME_SALES", "start_offset": 56, "adsets": [
-        {"key": "ks_skincare", "name": "KS | Skincare Enthusiasts | Creator 08", "daily_budget_inr": 6000, "creative": "KS-CRT-08", "role": "healthy"},
-        {"key": "ks_female", "name": "KS | Female 30-50 | Creator 19", "daily_budget_inr": 5000, "creative": "KS-CRT-19", "role": "healthy"},
-        {"key": "ks_collection", "name": "KS | Beauty Shoppers | Collection 06", "daily_budget_inr": 4000, "creative": "KS-COL-06", "role": "healthy"}
+        {"key": "ks_skincare", "name": "KS | Skincare Enthusiasts | Creator 08", "daily_budget_inr": 6000, "creative": "KS-CRT-08", "role": "healthy", "ads": [{"creative": "KS-CRT-08"}, {"creative": "KS-CRT-19"}, {"creative": "KS-STA-40"}]},
+        {"key": "ks_female", "name": "KS | Female 30-50 | Creator 19", "daily_budget_inr": 5000, "creative": "KS-CRT-19", "role": "healthy", "ads": [{"creative": "KS-CRT-19"}, {"creative": "KS-COL-06"}], "targeting": {"gender": ["female"], "age": ["25-34", "35-44", "45-54"]}},
+        {"key": "ks_collection", "name": "KS | Beauty Shoppers | Collection 06", "daily_budget_inr": 4000, "creative": "KS-COL-06", "role": "healthy", "ads": [{"creative": "KS-COL-06"}, {"creative": "KS-CRT-08"}]},
+        {"key": "ks_viewers", "name": "KS | Serum Video Viewers | Creator 41", "daily_budget_inr": 5000, "creative": "KS-CRT-41", "role": "fatiguing", "ads": [{"creative": "KS-CRT-41"}, {"creative": "KS-STA-42"}]},
+        {"key": "ks_glow", "name": "KS | Glow Seekers 25-34 | Reels 43", "daily_budget_inr": 3500, "creative": "KS-REL-43", "role": "healthy", "ads": [{"creative": "KS-REL-43"}, {"creative": "KS-CRT-19"}, {"creative": "KS-STA-40"}], "targeting": {"age": ["25-34"]}}
       ]},
       {"key": "si", "name": "South India Expansion", "objective": "OUTCOME_SALES", "adsets": [
-        {"key": "si_tn", "name": "SI | Tamil Nadu | Image 15", "daily_budget_inr": 4000, "creative": "SI-IMG-15", "role": "healthy"},
-        {"key": "si_ka", "name": "SI | Karnataka | Image 15", "daily_budget_inr": 3500, "creative": "SI-IMG-15", "role": "healthy"},
-        {"key": "si_kl", "name": "SI | Kerala | Reels 23", "daily_budget_inr": 3000, "creative": "SI-REL-23", "role": "healthy"}
-      ]}
-    ]
-  },
-  "google_ads": {
-    "campaigns": [
-      {"key": "g_brand", "name": "Search - Brand", "daily_budget_inr": 6000, "ad_groups": [
-        {"key": "g_brand_exact", "name": "Brand - Exact", "role": "healthy"},
-        {"key": "g_brand_phrase", "name": "Brand - Phrase", "role": "healthy"}
+        {"key": "si_tn", "name": "SI | Tamil Nadu | Image 15", "daily_budget_inr": 4000, "creative": "SI-IMG-15", "role": "healthy", "ads": [{"creative": "SI-IMG-15"}, {"creative": "SI-REL-23"}], "targeting": {"region": ["Tamil Nadu"]}},
+        {"key": "si_ka", "name": "SI | Karnataka | Image 15", "daily_budget_inr": 3500, "creative": "SI-IMG-15", "role": "healthy", "ads": [{"creative": "SI-IMG-15"}, {"creative": "SI-REL-23"}, {"creative": "SI-VID-46"}], "targeting": {"region": ["Karnataka"]}},
+        {"key": "si_kl", "name": "SI | Kerala | Reels 23", "daily_budget_inr": 3000, "creative": "SI-REL-23", "role": "healthy", "ads": [{"creative": "SI-REL-23"}, {"creative": "SI-IMG-15"}], "targeting": {"region": ["Kerala"]}},
+        {"key": "si_ap", "name": "SI | Andhra Pradesh | Image 44", "daily_budget_inr": 3000, "creative": "SI-IMG-44", "role": "healthy", "ads": [{"creative": "SI-IMG-44"}, {"creative": "SI-REL-23"}], "targeting": {"region": ["Andhra Pradesh"]}},
+        {"key": "si_tg", "name": "SI | Telangana | Reels 45", "daily_budget_inr": 3000, "creative": "SI-REL-45", "role": "healthy", "ads": [{"creative": "SI-REL-45"}, {"creative": "SI-IMG-15"}, {"creative": "SI-VID-46"}], "targeting": {"region": ["Telangana"]}}
       ]},
-      {"key": "g_gift", "name": "Search - Wedding Gifting", "aliases": ["Search - Diwali Gifting", "Search - Year-End Gifting"], "daily_budget_inr": 9000, "ad_groups": [
-        {"key": "g_gift_hamper", "name": "Gift Hampers", "role": "healthy"},
-        {"key": "g_gift_ayur", "name": "Ayurvedic Gifts", "role": "weak_stable"}
+      {"key": "wb", "name": "Winter Body Care", "objective": "OUTCOME_SALES", "start_offset": 75, "adsets": [
+        {"key": "wb_dry", "name": "WB | Dry Skin Concern | Video 51", "daily_budget_inr": 7000, "creative": "WB-VID-51", "role": "healthy", "ads": [{"creative": "WB-VID-51"}, {"creative": "WB-VID-57"}, {"creative": "WB-STA-58"}]},
+        {"key": "wb_moms", "name": "WB | New Moms | UGC 52", "daily_budget_inr": 5000, "creative": "WB-UGC-52", "role": "healthy", "ads": [{"creative": "WB-UGC-52"}, {"creative": "WB-VID-51"}], "targeting": {"gender": ["female"], "age": ["25-34", "35-44"]}},
+        {"key": "wb_open", "name": "WB | Wide Reach | Static 53", "daily_budget_inr": 6000, "creative": "WB-STA-53", "role": "healthy", "ads": [{"creative": "WB-STA-53"}, {"creative": "WB-CAR-59"}, {"creative": "WB-VID-57"}]},
+        {"key": "wb_delhi", "name": "WB | Delhi NCR | Image 54", "daily_budget_inr": 4000, "creative": "WB-IMG-54", "role": "healthy", "ads": [{"creative": "WB-IMG-54"}, {"creative": "WB-IMG-56"}], "targeting": {"region": ["Delhi"]}},
+        {"key": "wb_lotion", "name": "WB | Body Lotion Shoppers | Reels 55", "daily_budget_inr": 4000, "creative": "WB-REL-55", "role": "healthy", "ads": [{"creative": "WB-REL-55"}, {"creative": "WB-STA-58"}, {"creative": "WB-CAR-59"}, {"creative": "WB-VID-51"}]},
+        {"key": "wb_skin", "name": "WB | Skincare Lovers | Image 56", "daily_budget_inr": 3000, "creative": "WB-IMG-56", "role": "healthy", "ads": [{"creative": "WB-IMG-56"}, {"creative": "WB-STA-53"}]}
+      ]},
+      {"key": "bc", "name": "Bestseller Combos", "objective": "OUTCOME_SALES", "adsets": [
+        {"key": "bc_past", "name": "BC | Past Purchasers 365d | Collection 61", "daily_budget_inr": 8000, "creative": "BC-COL-61", "role": "capped", "ads": [{"creative": "BC-COL-61"}, {"creative": "BC-DPA-68"}]},
+        {"key": "bc_combo", "name": "BC | Combo Shoppers | Video 62", "daily_budget_inr": 8000, "creative": "BC-VID-62", "role": "healthy", "ads": [{"creative": "BC-VID-62"}, {"creative": "BC-CAR-67"}, {"creative": "BC-VID-69"}]},
+        {"key": "bc_hair", "name": "BC | Hair Skin Duo | Static 63", "daily_budget_inr": 6000, "creative": "BC-STA-63", "role": "healthy", "ads": [{"creative": "BC-STA-63"}, {"creative": "BC-VID-62"}]},
+        {"key": "bc_value", "name": "BC | Value Seekers | Image 64", "daily_budget_inr": 5000, "creative": "BC-IMG-64", "role": "healthy", "ads": [{"creative": "BC-IMG-64"}, {"creative": "BC-VID-69"}, {"creative": "BC-CAR-67"}]},
+        {"key": "bc_family", "name": "BC | Family Packs | UGC 65", "daily_budget_inr": 5000, "creative": "BC-UGC-65", "role": "healthy", "ads": [{"creative": "BC-UGC-65"}, {"creative": "BC-VID-62"}, {"creative": "BC-DPA-68"}, {"creative": "BC-STA-63"}]},
+        {"key": "bc_tier2", "name": "BC | Tier 2 Cities | Reels 66", "daily_budget_inr": 4000, "creative": "BC-REL-66", "role": "healthy", "ads": [{"creative": "BC-REL-66"}, {"creative": "BC-IMG-64"}], "targeting": {"region": ["Uttar Pradesh", "Gujarat", "West Bengal", "Other"]}}
       ]}
     ]
   },
-  "reporting_only_note": "Background campaigns that exist only in the performance data, to make the account realistic. They are NEVER created on Meta or Google Ads (seed_platforms.py reads only meta/google_ads above), get deterministic placeholder ids, and AdPilot can report on them but not change them. start_offset = first day with data (days before AS_OF; omitted = the whole history). events = harmless one-off dips at fixed offsets (never in the last 8 days, so they never touch yesterday or its 7-day baseline). Names avoid every word of the demo campaigns and ad sets so speech and name matching cannot confuse them.",
+  "reporting_only_note": "Background campaigns that exist only in the performance data, to make the account realistic. They are NEVER created on Meta (seed_platforms.py reads only the meta section above), get deterministic placeholder ids, and AdPilot can report on them but not change them. start_offset = first day with data (days before AS_OF; omitted = the whole history). events = harmless one-off dips at fixed offsets (never in the last 8 days, so they never touch yesterday or its 7-day baseline). Names avoid every word of the demo campaigns and ad sets so speech and name matching cannot confuse them.",
   "reporting_only": {
-    "google_ads": {
-      "campaigns": [
-        {"key": "g_shop", "name": "Shopping - Bestsellers", "daily_budget_inr": 8000,
-         "events": [{"from_offset": 49, "to_offset": 47, "spend_factor": 0.35, "roas_factor": 0.9, "note": "product feed disapproved, then fixed"}],
-         "ad_groups": [
-          {"key": "g_shop_all", "name": "All Products", "role": "healthy"},
-          {"key": "g_shop_hero", "name": "Hero SKUs", "role": "healthy"}
-        ]},
-        {"key": "g_gen", "name": "Search - Generic Skincare", "daily_budget_inr": 7000,
-         "events": [{"from_offset": 20, "to_offset": 19, "roas_factor": 0.5, "note": "conversion tag missing after a site release"}],
-         "ad_groups": [
-          {"key": "g_gen_serum", "name": "Face Serum", "role": "healthy"},
-          {"key": "g_gen_shampoo", "name": "Herbal Shampoo", "role": "healthy"},
-          {"key": "g_gen_oil", "name": "Hair Oil", "role": "healthy"}
-        ]},
-        {"key": "g_comp", "name": "Search - Competitors", "daily_budget_inr": 4000, "ad_groups": [
-          {"key": "g_comp_terms", "name": "Competitor Terms", "role": "healthy"},
-          {"key": "g_comp_compare", "name": "Comparison Queries", "role": "healthy"}
-        ]},
-        {"key": "g_pmax", "name": "Performance Max - Core Range", "daily_budget_inr": 10000, "ad_groups": [
-          {"key": "g_pmax_face", "name": "Asset Group - Face Care", "role": "healthy"},
-          {"key": "g_pmax_hair", "name": "Asset Group - Hair Care", "role": "healthy"}
-        ]}
-      ]
+    "meta": {
+      "campaigns": []
     }
   }
 }

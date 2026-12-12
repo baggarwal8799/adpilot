@@ -1,6 +1,6 @@
 """End-to-end voice tests: stream spoken clips into the real /ws endpoint and check what happens.
 
-Needs the server (and the mocks) running:  ./run.sh   then   uv run python scripts/voice_e2e.py [scenario ...]
+Needs the server (and the Meta mock) running:  ./run.sh   then   uv run python scripts/voice_e2e.py [scenario ...]
 Each scenario is a list of steps. "say" streams a clip in real time (100 ms chunks, then silence so the
 server-side voice activity detection ends the turn) and waits until the agent finishes its turn.
 Checks run against the collected server messages and the ad platform state (read through the mock admin API).
@@ -179,13 +179,6 @@ async def reset_platforms() -> None:
                     cur = await plats["meta"].get_ad_set(a["id"])
                     if cur.daily_budget_minor != a["daily_budget_minor"]:
                         await plats["meta"].set_daily_budget(a["id"], a["daily_budget_minor"])
-        if "google_ads" in plats:
-            for camp in (cat.get("google_ads") or {}).get("campaigns", []):
-                if camp.get("reporting_only"):
-                    continue
-                for g in camp["ad_groups"]:
-                    if (await plats["google_ads"].get_ad_set(g["id"])).status != "ACTIVE":
-                        await plats["google_ads"].set_status(g["id"], "ACTIVE")
     finally:
         for p in plats.values():
             await p.aclose()

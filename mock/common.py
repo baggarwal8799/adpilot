@@ -9,8 +9,7 @@ A fault rule (POST /__mock__/faults takes one rule or a list):
      "times": 1,                                                    # how many matching requests it hits; null = all
      "response": "rate_limit_user",                                 # a named preset of that mock ...
      # ... or a custom response: {"status": 400, "body": {...}}
-     "sleep_s": 0.5,                                                # only for timeout / apply_then_timeout
-     "op_index": 0}                                                 # only for Google Ads partial_failure
+     "sleep_s": 0.5}                                                # only for timeout / apply_then_timeout
 """
 from __future__ import annotations
 
@@ -41,23 +40,26 @@ class MockConnectionDropped(Exception):
 
 
 def env_float(name: str, default: float) -> float:
+    """A float environment variable; missing or blank gives the default."""
     raw = os.environ.get(name, "").strip()
     return float(raw) if raw else default
 
 
 def env_str(name: str, default: str) -> str:
+    """A string environment variable, stripped; missing or blank gives the default."""
     raw = os.environ.get(name, "").strip()
     return raw or default
 
 
 @dataclass
 class FaultRule:
+    """One active fault: which requests it hits, how many more times, and what they get instead."""
+
     response: str | dict[str, Any]
     method: str | None = None
     path_regex: str | None = None
     times: int | None = 1
     sleep_s: float | None = None
-    op_index: int | None = None
 
     def matches(self, method: str, path: str) -> bool:
         if self.method and self.method.upper() != method.upper():
@@ -66,7 +68,7 @@ class FaultRule:
 
     def describe(self) -> dict[str, Any]:
         return {"match": {"method": self.method, "path_regex": self.path_regex}, "times": self.times,
-                "response": self.response, "sleep_s": self.sleep_s, "op_index": self.op_index}
+                "response": self.response, "sleep_s": self.sleep_s}
 
 
 class FaultBook:
@@ -99,13 +101,14 @@ class FaultBook:
         if times is not None and (not isinstance(times, int) or times < 1):
             raise ValueError("'times' must be a positive integer or null (every matching request)")
         return FaultRule(response=response, method=match.get("method"), path_regex=path_regex, times=times,
-                         sleep_s=raw.get("sleep_s"), op_index=raw.get("op_index"))
+                         sleep_s=raw.get("sleep_s"))
 
     def add_all(self, raws: list[dict[str, Any]]) -> None:
         """Activate rules atomically: if one is invalid, none is added."""
         self.rules.extend([self.parse(raw) for raw in raws])
 
     def take(self, method: str, path: str) -> FaultRule | None:
+        """The first rule matching this request (using up one of its `times`), or None."""
         for rule in self.rules:
             if rule.matches(method, path):
                 if rule.times is not None:
@@ -148,8 +151,8 @@ class JsonStore:
         return copy.deepcopy(self.data)
 
 
-# A renderer turns a preset name or custom {status, body} into a response; None = "handled inside the route".
-FaultRenderer = Callable[[FaultRule], JSONResponse | None]
+# A renderer turns a preset name or custom {status, body} into a response.
+FaultRenderer = Callable[[FaultRule], JSONResponse]
 
 
 class FaultMiddleware:
@@ -182,19 +185,13 @@ class FaultMiddleware:
             await self.app(scope, receive, discard)  # the write is applied; its answer is never sent
             await self.sleep(sleep_s)
             raise MockConnectionDropped(scope["path"])
-        response = self.render(rule)
-        if response is None:  # a fault the route itself applies (e.g. Google Ads partial failure)
-            scope.setdefault("state", {})["fault"] = rule
-            await self.app(scope, receive, send)
-            return
-        await response(scope, receive, send)
+        await self.render(rule)(scope, receive, send)
 
 
-def custom_response(rule: FaultRule) -> JSONResponse | None:
-    """The {status, body} form of a fault; None when the rule names a preset."""
-    if isinstance(rule.response, dict):
-        return JSONResponse(rule.response["body"], status_code=rule.response["status"])
-    return None
+def custom_response(rule: FaultRule) -> JSONResponse:
+    """The {status, body} form of a fault (FaultBook.parse allows only that or a preset name)."""
+    assert isinstance(rule.response, dict), "a preset is rendered by the mock's own renderer"
+    return JSONResponse(rule.response["body"], status_code=rule.response["status"])
 
 
 def admin_router(book: FaultBook, store: JsonStore, on_reset: Callable[[], None] | None = None) -> APIRouter:

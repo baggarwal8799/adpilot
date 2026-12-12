@@ -22,17 +22,16 @@ def catalog() -> Catalog:
 
 
 def _ids(catalog: Catalog, role: str) -> set[str]:
-    out = {a["id"] for c in catalog["meta"]["campaigns"] for a in c["adsets"] if a["role"] == role}
-    return out | {g["id"] for c in catalog["google_ads"]["campaigns"] for g in c["ad_groups"] if g["role"] == role}
+    return {a["id"] for c in catalog["meta"]["campaigns"] for a in c["adsets"] if a["role"] == role}
 
 
 def _campaign_id(catalog: Catalog, name: str) -> str:
-    return next(c["id"] for p in ("meta", "google_ads") for c in catalog[p]["campaigns"] if c["name"] == name)
+    return next(c["id"] for c in catalog["meta"]["campaigns"] if c["name"] == name)
 
 
 def _campaign_refs(catalog: Catalog) -> list[dict]:
-    return [{"id": c["id"], "name": c["name"], "platform": p, **({"aliases": c["aliases"]} if c.get("aliases") else {})}
-            for p in ("meta", "google_ads") for c in catalog[p]["campaigns"]]
+    return [{"id": c["id"], "name": c["name"], "platform": "meta", **({"aliases": c["aliases"]} if c.get("aliases") else {})}
+            for c in catalog["meta"]["campaigns"]]
 
 
 # ---------------------------------------------------------------- money and percentages
@@ -125,13 +124,11 @@ def test_alias_needs_to_be_declared():
 
 
 @pytest.mark.parametrize("query, name", [
-    ("gifting", "Search - Wedding Gifting"),
-    ("wedding gifting", "Search - Wedding Gifting"),
-    ("diwali gifting", "Search - Wedding Gifting"),
-    ("Search Diwali Gifting", "Search - Wedding Gifting"),
-    ("गिफ्टिंग", "Search - Wedding Gifting"),
-    ("brand", "Search - Brand"),
-    ("brand search", "Search - Brand"),
+    ("hair care", "Hair Care Evergreen"),
+    ("catalog", "Catalog Remarketing"),
+    ("remarketing", "Catalog Remarketing"),
+    ("kumkumadi", "Kumkumadi Serum Launch"),
+    ("south india", "South India Expansion"),
     ("always on", "Always-on Prospecting"),
     ("prospecting", "Always-on Prospecting"),
 ])
@@ -140,19 +137,21 @@ def test_resolve_other_campaigns(catalog, query, name):
 
 
 @pytest.mark.parametrize("query", ["wedding", "year end", "diwali"])
-def test_year_end_lists_the_other_year_end_campaign_as_a_candidate(catalog, query):
+def test_year_end_and_diwali_resolve_to_the_wedding_season_sale(catalog, query):
     result = resolve_campaign(query, _campaign_refs(catalog))
-    assert [c["name"] for c in result["candidates"]] == ["Wedding Season Sale", "Search - Wedding Gifting"]
+    assert [c["name"] for c in result["candidates"]] == ["Wedding Season Sale"]
     assert result["match"]["name"] == "Wedding Season Sale"
 
 
-def test_ambiguous_names_return_no_match(catalog):
-    result = resolve_campaign("search", _campaign_refs(catalog))
+def test_ambiguous_names_return_no_match():
+    refs = [{"id": "1", "name": "Hair Care Evergreen", "platform": "meta"},
+            {"id": "2", "name": "Skin Care Evergreen", "platform": "meta"}]
+    result = resolve_campaign("evergreen", refs)
     assert result["match"] is None and result["ambiguous"] is True
-    assert {c["name"] for c in result["candidates"]} == {"Search - Brand", "Search - Wedding Gifting"}
+    assert {c["name"] for c in result["candidates"]} == {"Hair Care Evergreen", "Skin Care Evergreen"}
 
     twins = [{"id": "1", "name": "Wedding Season Sale", "platform": "meta"},
-             {"id": "2", "name": "Wedding Season Sale", "platform": "google_ads"}]
+             {"id": "2", "name": "Wedding Season Sale", "platform": "meta"}]
     result = resolve_campaign("wedding season sale", twins)
     assert result["match"] is None and result["ambiguous"] is True and len(result["candidates"]) == 2
 
@@ -163,7 +162,7 @@ def test_unknown_names_match_nothing(catalog, query):
 
 
 def test_exact_campaign_id_matches(catalog):
-    cid = _campaign_id(catalog, "Search - Brand")
+    cid = _campaign_id(catalog, "Always-on Prospecting")
     assert resolve_campaign(cid, _campaign_refs(catalog))["match"]["id"] == cid
 
 
@@ -292,9 +291,9 @@ def test_account_overview_sorted_and_consistent(catalog):
     rows = generate_rows(catalog, as_of)
     start, end = as_of - timedelta(days=7), as_of - timedelta(days=1)
     ov = account_overview(rows, start, end)
-    assert [p["platform"] for p in ov["platforms"]] == ["meta", "google_ads"]
+    assert [p["platform"] for p in ov["platforms"]] == ["meta"]
     spends = [c["spend"] for c in ov["campaigns"]]
-    assert spends == sorted(spends, reverse=True) and len(spends) == 8  # 6 Meta + 2 Google
+    assert spends == sorted(spends, reverse=True) and len(spends) == len(catalog["meta"]["campaigns"])
     assert ov["campaigns"][0]["campaign_name"] == "Wedding Season Sale"
     assert abs(sum(p["spend"] for p in ov["platforms"]) - ov["total"]["spend"]) < 0.011
     assert abs(sum(c["revenue"] for c in ov["campaigns"]) - ov["total"]["revenue"]) < 0.03

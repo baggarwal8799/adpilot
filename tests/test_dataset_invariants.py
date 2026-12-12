@@ -1,10 +1,11 @@
 """What the product says about the demo story must not change when the dataset grows.
 
-The golden numbers below were captured from the 30-day, 13-object dataset (390 rows) before it was enlarged, and
+The golden numbers below were captured from the 30-day dataset of the first two Meta campaigns (270 rows) before it
+was enlarged, and
 the tests run the real tools over the dataset the product actually builds (the catalog `load_catalog_or_scenario`
-returns, rows from `generate_rows` with its default history). They pin:
+returns, all three tables from `generate_dataset` with its default history). They pin:
 
-* the 30 most recent days of every original ad set / ad group, byte for byte (so every number docs quote holds,
+* the 30 most recent days of every original ad set, byte for byte (so every number docs quote holds,
   for the scenario ids AND for a seeded catalog with other ids, as in the cloud);
 * the Wedding Season Sale diagnosis for yesterday (culprits, creative, spend, revenue, ROAS, net loss, waste,
   confidence, the explanation text), also when asked by an older name (Diwali / Year-End);
@@ -23,7 +24,7 @@ from adpilot import analytics as an
 from adpilot.audit import AuditLog
 from adpilot.config import Settings
 from adpilot.data.catalog import Catalog, catalog_from_scenario
-from adpilot.data.simulate import generate_rows
+from adpilot.data.simulate import generate_dataset, generate_rows
 from adpilot.data.store import PerformanceStore, load_sqlite
 from adpilot.gate import ActionGate
 from adpilot.tools import AgentTools, load_catalog_or_scenario
@@ -44,26 +45,26 @@ GOLDEN: dict[str, tuple] = {
     "2026-12-06": (1.76, 3.08, -42.8, 47653.68, 34089.97, 0.72, 2.91, 13563.71, 104773.77, 35952.48, "2026-12-04"),
     "2027-01-03": (1.72, 3.06, -43.7, 48841.60, 34753.10, 0.71, 2.90, 14088.50, 106899.24, 36857.94, "2027-01-01"),
 }
-# sha256 of generate_rows(catalog_from_scenario(), as_of, days=30) as captured before the change.
+# sha256 of generate_rows(_core(catalog_from_scenario()), as_of, days=30) as captured before the change.
 CORE30_SHA = {
-    "2026-12-01": "0702e19149f9159879fe12d98670df5b1916543b93f122466022917ca4de4ab9",
-    "2026-12-04": "7c8e6843e45252b417d8ab771ce494aa4c220a0687d706711042711ac5b17b6a",
-    "2026-12-05": "401d223be9bd591861dcd72f775121d8cc1a2e65fc8f30fe8f1171f748e71645",
-    "2026-12-06": "b21324ddf1606d2c31745e1d69769af3a0baedbaab233b3d8c71c293b6201f68",
-    "2027-01-03": "a6b019718ec09b3be137db07d302bf67abcbbf0169b35cf4cf8a086ec5fe1fa8",
+    "2026-12-01": "1e5a647e38e8989357660a10727a8010fc4e1c3eef7e145703c813ffecb3525f",
+    "2026-12-04": "fcb9ca81c05b178ad8b0245ee8866190c4e513a9cd9c558337449056edf67daa",
+    "2026-12-05": "d9c36acdd7e1430ca38125e532a6354fd78b4cb70fcffc3ef148713c6f55b42d",
+    "2026-12-06": "9468bed53369be61c3147fd7fa64ef2c9d44a4166e2639680e38232c38d2b908",
+    "2027-01-03": "ad7ef65d7670fa196e640e86674de0fa2c5a310dca816f52f3570e41adc89ea3",
 }
 DEMO_EXPLANATION = [
     "Wedding Season Sale ROAS was 1.72 on 3 Dec 2026, down 44.2% from 3.08 over the previous 7 days.",
-    "3 ad sets explain 100% of the revenue shortfall: WS | Lookalike 1% Buyers | Video 07 (ROAS 0.69 vs 2.90); "
-    "WS | Women 25-44 | Metros | Video 07 (ROAS 0.70 vs 2.98); WS | Men 25-44 | Metros | Video 07 (ROAS 0.69 vs 2.89).",
+    ("3 ad sets explain 100% of the revenue shortfall: WS | Lookalike 1% Buyers | Video 07 (ROAS 0.69 vs 2.90); "
+     "WS | Women 25-44 | Metros | Video 07 (ROAS 0.70 vs 2.98); WS | Men 25-44 | Metros | Video 07 (ROAS 0.69 vs 2.89)."),
     "All of them switched to creative WS-VID-07 on 2 Dec 2026 (previously WS-VID-04).",
     "On 3 Dec 2026 they spent ₹47,826 and brought back ₹33,323 (ROAS 0.70).",
     "Left running, they would waste about ₹36,429 a day: the part of their spend that no longer earns their usual return.",
-    "Not the cause, ROAS held steady: WS | Broad India | Static 11 (3.01 vs 3.01); WS | Gifting Interests | Static 11 "
-    "(3.34 vs 3.29); WS | Retargeting 30d | Carousel 03 (3.80 vs 3.75).",
+    ("Not the cause, ROAS held steady: WS | Broad India | Static 11 (3.01 vs 3.01); WS | Gifting Interests | Static 11 "
+     "(3.34 vs 3.29); WS | Retargeting 30d | Carousel 03 (3.80 vs 3.75)."),
 ]
 # A seeded catalog with other ids (as in the cloud, where the ids are the sandbox's): AS_OF 2026-12-04.
-SEEDED_CORE30_SHA = "64a3154adc0c6f2a3910e452e68d2e95add9eccec1d75e2c7a340f3852dd6dc0"
+SEEDED_CORE30_SHA = "560e6b520f924a6135a15a3a30d0bf6cff190316ea362220fbbc202a4e687ac1"
 SEEDED_IMPACT = {"spend": 47979.29, "revenue": 33768.45, "roas": 0.70, "baseline_roas": 2.91, "net_loss": 14210.84,
                  "revenue_shortfall": 105872.61, "projected_daily_waste": 36376.35}
 
@@ -75,15 +76,14 @@ def _sha(rows: list) -> str:
 
 
 def _object_ids(cat: Catalog) -> set[str]:
-    ids = {a["id"] for c in cat["meta"]["campaigns"] for a in c["adsets"]}
-    return ids | {g["id"] for c in cat["google_ads"]["campaigns"] for g in c["ad_groups"]}
+    return {a["id"] for c in cat["meta"]["campaigns"] for a in c["adsets"]}
 
 
 ORIGINAL_META = {"ds", "ao"}  # the demo's first two Meta campaigns; the other four joined Meta on 5 Dec (Fix 08)
 
 
 def _core(cat: Catalog) -> Catalog:
-    """Only the original objects (the two first Meta campaigns + Google Ads), whose numbers must never move."""
+    """Only the original objects (the first two Meta campaigns), whose numbers must never move."""
     cat = copy.deepcopy(cat)
     cat["meta"]["campaigns"] = [c for c in cat["meta"]["campaigns"] if c["key"] in ORIGINAL_META]
     return cat
@@ -95,10 +95,6 @@ def _seeded(cat: Catalog) -> Catalog:
         c["id"] = f"23850000000000{i}"
         for j, a in enumerate(c["adsets"]):
             a["id"] = f"2385000000001{i}{j}"
-    for i, c in enumerate(cat["google_ads"]["campaigns"]):
-        c["id"] = f"2200000000{i}"
-        for j, g in enumerate(c["ad_groups"]):
-            g["id"] = f"1600000000{i}{j}"
     return cat
 
 
@@ -108,7 +104,7 @@ async def _no_sleep(_):
 
 def _tools(tmp_path, monkeypatch, as_of: date, *, core_only: bool = False, catalog_file: Catalog | None = None,
            tag: str = "p") -> tuple[AgentTools, list[dict], Catalog]:
-    """AgentTools over the dataset the product builds (or, with core_only, the original 30-day 13-object one).
+    """AgentTools over the dataset the product builds (or, with core_only, a 30-day one of the seeded campaigns).
 
     Only the original (seeded) objects exist on the fake platforms, as on the real sandbox.
     """
@@ -123,16 +119,15 @@ def _tools(tmp_path, monkeypatch, as_of: date, *, core_only: bool = False, catal
     s = Settings()
     seeded = catalog_file if catalog_file is not None else catalog_from_scenario()
     if core_only:
-        cat, rows = seeded, generate_rows(seeded, as_of, days=30)
+        cat, data = seeded, generate_dataset(seeded, as_of, days=30)
     else:
         cat = load_catalog_or_scenario(s)
-        rows = generate_rows(cat, as_of)
-    load_sqlite(rows, s.sqlite_path)
+        data = generate_dataset(cat, as_of)
+    rows = data.adsets
+    load_sqlite(rows, s.sqlite_path, data.ads, data.breakdowns)
     meta = FakePlatform("meta", [adset(a["id"], a["name"], budget=a["daily_budget_minor"], campaign=c["id"])
                                  for c in seeded["meta"]["campaigns"] for a in c["adsets"]])
-    gads = FakePlatform("google_ads", [adset(g["id"], g["name"], budget=None, campaign=c["id"], platform="google_ads")
-                                       for c in seeded["google_ads"]["campaigns"] for g in c["ad_groups"]])
-    plats = {"meta": meta, "google_ads": gads}
+    plats = {"meta": meta}
     gate = ActionGate(plats, AuditLog(s), s, sleep=_no_sleep)
     return AgentTools(s, PerformanceStore(s), plats, gate, cat), rows, cat
 
@@ -148,6 +143,25 @@ def test_original_objects_last_30_days_are_byte_identical(tmp_path, monkeypatch,
     _, rows, _ = _tools(tmp_path, monkeypatch, day)
     ids, start = _object_ids(core), (day - timedelta(days=30)).isoformat()
     assert _sha([r for r in rows if r["adset_id"] in ids and r["date"] >= start]) == CORE30_SHA[as_of]
+
+
+# The 22 ad sets that existed before the 12 Dec enlargement, and the sha256 of their rows (AS_OF 2026-12-04) as the
+# simulator produced them before it learnt ads, breakdowns, fatigue and capped budgets: the whole history, not only
+# the last 30 days, stays byte-identical.
+PRE_V2_ADSETS = {"ds_w", "ds_m", "ds_lal", "ds_rt", "ds_broad", "ds_gift", "ao_ayur", "ao_yoga", "ao_adv", "hc_female",
+                 "hc_male", "hc_hairfall", "hc_open", "cr_cart", "cr_viewers", "cr_past", "ks_skincare", "ks_female",
+                 "ks_collection", "si_tn", "si_ka", "si_kl"}
+PRE_V2_SHA = {151: "f4f01d4a79703edfc0bfbc17d479697fc4ed447270c5c4b361f88468d327fc6b",
+              180: "d62ef41c57cca8f27167250ba96abfddd9c882bf1d73a11fb2bc5c033e337703"}
+
+
+@pytest.mark.parametrize("days", sorted(PRE_V2_SHA))
+def test_pre_v2_ad_sets_are_byte_identical_over_the_whole_history(days):
+    cat = catalog_from_scenario()
+    ids = {a["id"] for c in cat["meta"]["campaigns"] for a in c["adsets"] if a["key"] in PRE_V2_ADSETS}
+    assert len(ids) == 22
+    rows = [r for r in generate_rows(cat, date(2026, 12, 4), days=days) if r["adset_id"] in ids]
+    assert _sha(rows) == PRE_V2_SHA[days]
 
 
 async def test_seeded_ids_keep_every_number(tmp_path, monkeypatch):
@@ -265,10 +279,8 @@ async def test_ad_set_names_resolve_as_before(tmp_path, monkeypatch):
     product, _, _ = _tools(tmp_path, monkeypatch, date(2026, 12, 4), tag="product")
     core, _, _ = _tools(tmp_path, monkeypatch, date(2026, 12, 4), core_only=True, tag="core")
     refs = {"retargeting", "women", "men", "lookalike", "broad", "gifting interests", "advantage", "advantage+",
-            "yoga", "ayurveda", "gift hampers", "ayurvedic gifts", "hampers", "video 07", "carousel", "static 11",
-            "ugc", "metros", "buyers", "brand", "exact", "phrase", "interest"}
+            "yoga", "ayurveda", "video 07", "carousel", "static 11", "ugc", "metros", "buyers", "interest"}
     original = {c["id"] for c in _core(catalog_from_scenario())["meta"]["campaigns"]}
-    original |= {c["id"] for c in catalog_from_scenario()["google_ads"]["campaigns"]}
     for o in core.objects.values():
         if str(o["campaign_id"]) not in {str(i) for i in original}:
             continue  # the four campaigns seeded on Meta on 5 Dec have their own names
@@ -281,7 +293,6 @@ async def test_ad_set_names_resolve_as_before(tmp_path, monkeypatch):
 async def test_new_campaign_names_cannot_be_heard_as_the_demo_campaign(tmp_path, monkeypatch):
     t, _, _ = _tools(tmp_path, monkeypatch, date(2026, 12, 4))
     original = {c["name"] for c in catalog_from_scenario()["meta"]["campaigns"]}
-    original |= {c["name"] for c in catalog_from_scenario()["google_ads"]["campaigns"]}
     risky = {"wedding", "yes", "year", "diwali", "season", "sale", "end", "gifting", "gift", "brand", "always",
              "prospecting"}
     for c in t.campaigns:

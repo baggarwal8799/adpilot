@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run AdPilot locally: mocks (only if .env points at them) → seed → data → server on :8080.
 #   ./run.sh            start everything
-#   ./run.sh --no-mocks use the real APIs configured in .env (sandbox / test account)
+#   ./run.sh --no-mocks use the real Meta sandbox configured in .env
 set -euo pipefail
 cd "$(dirname "$0")"
 SHELL_AS_OF="${AS_OF:-}"
@@ -16,10 +16,10 @@ MOCK_PID=""
 cleanup() { if [ -n "$MOCK_PID" ]; then kill "$MOCK_PID" 2>/dev/null || true; fi; }
 trap cleanup EXIT INT TERM
 
-uses_mock() { case "${META_GRAPH_BASE:-http://127.0.0.1:8781}${GOOGLE_ADS_BASE:-http://127.0.0.1:8782}" in *127.0.0.1*|*localhost*) return 0;; *) return 1;; esac; }
+uses_mock() { case "${META_GRAPH_BASE:-http://127.0.0.1:8781}" in *127.0.0.1*|*localhost*) return 0;; *) return 1;; esac; }
 
 if [ "${1:-}" != "--no-mocks" ] && uses_mock; then
-  echo "Starting local Meta + Google Ads mocks…"
+  echo "Starting the local Meta mock…"
   "${WRAP[@]}" uv run python scripts/run_mocks.py > var/mocks.log 2>&1 &
   MOCK_PID=$!
   for _ in $(seq 1 50); do
@@ -28,7 +28,7 @@ if [ "${1:-}" != "--no-mocks" ] && uses_mock; then
   done
 fi
 
-echo "Seeding ad platforms (idempotent)…"
+echo "Seeding Meta (idempotent)…"
 "${WRAP[@]}" uv run python scripts/seed_platforms.py
 echo "Loading performance data…"
 "${WRAP[@]}" uv run python scripts/load_data.py

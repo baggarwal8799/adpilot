@@ -1,13 +1,11 @@
 """DEMO_RESET_ON_CLOSE: a shared demo puts back what a session changed when its page closes."""
 import json
 
-from adpilot.gate import ActionGate, DemoBaseline, ItemSpec
-from adpilot.audit import AuditLog
-from tests.test_gate import Clock, env, no_sleep, specs  # noqa: F401  (fixture)
-from tests.fakes import say
-
-
 import pytest
+
+from adpilot.gate import ActionGate, DemoBaseline, ItemSpec
+from tests.fakes import say
+from tests.test_gate import Clock, env, no_sleep, specs  # noqa: F401  (fixture)
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +62,7 @@ async def test_budget_and_status_put_back_to_the_first_state(env):
 
 async def test_denied_or_pending_proposals_change_nothing(env):
     gate, meta, clock, _ = env
-    p = await gate.propose(specs("1"), "x")
+    await gate.propose(specs("1"), "x")
     await say(gate, "nahi")
     await gate.propose(specs("2"), "y")  # left pending
     assert await gate.demo_restore() == []
@@ -137,6 +135,7 @@ async def test_original_state_comes_from_the_fresh_read_before_the_write(env):
 async def test_a_close_waits_for_another_sessions_write(env):
     """Review 37 #2: B closes while A's budget write to the same ad set is in flight: the reset waits for it."""
     import asyncio
+
     from tests.fakes import say as say_
     a, meta, clock, _ = env
     b = second_session(a)

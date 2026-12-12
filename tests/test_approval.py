@@ -1,4 +1,5 @@
 import pytest
+
 from adpilot.approval import classify
 
 AFFIRM = [
@@ -123,7 +124,8 @@ def test_actually_go_ahead_is_yes():
 @pytest.mark.parametrize("action", [None, "PAUSE", "ACTIVATE", "SET_BUDGET"])
 def test_numbers_reask(text, action):
     a = classify(text, action)
-    assert a.verdict == "AMBIGUOUS", a
+    # "do ad sets pause kar do" for a resume or a budget change asks for another action: that closes it instead
+    assert a.verdict == "AMBIGUOUS" or (a.verdict == "DENY" and "a different request" in a.reason), a
 
 def test_number_reason():
     a = classify("Yes, 40,000", "SET_BUDGET")
@@ -201,11 +203,13 @@ def test_undo_words_need_undo_flag_except_activate():
     # undo=True does not let the other action through
     assert classify("haan chalu kar do", "PAUSE", undo=True).verdict == "AMBIGUOUS"
 
-# "band karo" alone stays AMBIGUOUS ("switch off" or "stop it"): only a real yes next to it, for a PAUSE, affirms.
+# "band karo" alone stays AMBIGUOUS for a pause ("switch off" or "stop it"): only a real yes next to it affirms. For
+# a resume or a budget change it asks for a different action, so it closes the proposal (DENY, 12 Dec, undo-003).
 @pytest.mark.parametrize("action", [None, "PAUSE", "ACTIVATE", "SET_BUDGET"])
 @pytest.mark.parametrize("text", ["band karo", "band kar do", "बंद करो", "बंद कर दो", "roko", "turn them off"])
 def test_band_alone_is_not_a_yes(text, action):
-    assert classify(text, action).verdict == "AMBIGUOUS", classify(text, action)
+    want = "DENY" if action in ("ACTIVATE", "SET_BUDGET") else "AMBIGUOUS"
+    assert classify(text, action).verdict == want, classify(text, action)
 
 def test_band_without_action_stays_ambiguous():
     assert classify("haan band kar do").verdict == "AMBIGUOUS"

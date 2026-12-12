@@ -4,16 +4,13 @@ from __future__ import annotations
 from adpilot.config import Settings
 
 from .base import AdPlatform
-from .google_ads import GoogleAdsClient
 from .meta import MetaClient
 from .snapshot import SnapshotPlatform
 
 
 def make_platforms(settings: Settings) -> dict[str, AdPlatform]:
-    """{"meta": MetaClient, "google_ads": GoogleAdsClient (only when GOOGLE_ADS_ENABLED)}. Close each with aclose()."""
-    platforms: dict[str, AdPlatform] = {"meta": MetaClient(settings)}
-    if settings.google_ads_enabled:
-        platforms["google_ads"] = GoogleAdsClient(settings)
+    """{"meta": MetaClient}, keyed by platform name as the gate and audit records expect. Close with aclose()."""
+    meta: AdPlatform = MetaClient(settings)
     if settings.platform_read_cache_s > 0:  # one shared list read instead of a read per object (rate limits)
-        platforms = {k: SnapshotPlatform(v, ttl_s=settings.platform_read_cache_s) for k, v in platforms.items()}
-    return platforms
+        meta = SnapshotPlatform(meta, ttl_s=settings.platform_read_cache_s)
+    return {"meta": meta}

@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .config import _env_bool
+from .config import env_bool
 
 PRICING_CHECKED = "4 Dec 2026"
 PRICING_SOURCE_VERTEX = "https://cloud.google.com/model-garden/pricing"
@@ -44,7 +44,7 @@ CLOUD_RUN_USD_PER_SECOND = 0.000024 + 0.0000025
 
 def uses_vertex() -> bool:
     """Same rule as config.Settings.use_vertex: the backend google-genai talks to."""
-    return _env_bool("GOOGLE_GENAI_USE_VERTEXAI", False)
+    return env_bool("GOOGLE_GENAI_USE_VERTEXAI", False)
 
 
 def pricing_source() -> str:
@@ -52,28 +52,37 @@ def pricing_source() -> str:
     return PRICING_SOURCE_VERTEX if uses_vertex() else PRICING_SOURCE_GEMINI_API
 
 
+DEFAULT_PRICED_MODEL = "gemini-3.8-live"
+
+
 def prices_for(model: str) -> dict[str, float]:
+    """The price row for a model name (matched by prefix); an unknown model is priced as the default Live model."""
     for prefix, p in PRICES_USD_PER_M.items():
         if model.startswith(prefix):
             return p
-    return PRICES_USD_PER_M["gemini-3.8-live"]
+    return PRICES_USD_PER_M[DEFAULT_PRICED_MODEL]
+
+
+TOKENS_PER_PRICE_UNIT = 1_000_000  # prices are per 1M tokens
 
 
 @dataclass
 class TokenUsage:
+    """Token counts by direction and modality; the field names match the price-table keys."""
+
     in_text: int = 0
     in_audio: int = 0
     in_image: int = 0
     out_text: int = 0
     out_audio: int = 0
 
-    def add(self, other: "TokenUsage") -> None:
+    def add(self, other: TokenUsage) -> None:
         for k in vars(self):
             setattr(self, k, getattr(self, k) + getattr(other, k))
 
     def cost_usd(self, model: str) -> float:
         p = prices_for(model)
-        return sum(getattr(self, k) * p[k] for k in vars(self)) / 1_000_000
+        return sum(getattr(self, k) * p[k] for k in vars(self)) / TOKENS_PER_PRICE_UNIT
 
     def total(self) -> int:
         return sum(vars(self).values())
@@ -137,12 +146,14 @@ class Cycle:
     outcome: str = "open"
 
     def mark(self, stage: str, at: float | None = None, *, overwrite: bool = False) -> None:
+        """Record when a stage was reached (the first time only, unless overwrite)."""
         if stage not in STAGES:
             raise ValueError(stage)
         if overwrite or stage not in self.marks:
             self.marks[stage] = time.monotonic() if at is None else at
 
     def _span(self, a: str, b: str) -> float | None:
+        """Seconds from stage a to stage b, or None if either is missing or they are out of order."""
         if a in self.marks and b in self.marks and self.marks[b] >= self.marks[a]:
             return round(self.marks[b] - self.marks[a], 3)
         return None

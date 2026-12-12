@@ -1,7 +1,7 @@
 # Measured numbers (single source of truth)
 
 Generated 05 Dec 2026 16:36 IST by `scripts/measured_numbers.py`.
-Environment: local run: real Gemini Live (gemini-3.8-live) + local mocks of the Meta/Google Ads APIs.
+Environment: local run: real Gemini Live (gemini-3.8-live) + a local mock of the Meta API.
 
 | Metric | Value |
 |---|---|

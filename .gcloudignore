@@ -17,3 +17,6 @@ tests/
 docs/
 deck/
 *.zip
+video/
+scripts/qa/
+node_modules/

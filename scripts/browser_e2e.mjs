@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // AdPilot browser end-to-end suite: a real headless Chrome drives web/ against a real server, real Gemini Live and
-// the Meta / Google Ads mocks. Every scenario checks what the page shows AND what the ad platform (mock) holds.
+// the Meta mock. Every scenario checks what the page shows AND what the ad platform (mock) holds.
 //
 //   ~/.local/bin/safe.sh -m 6G node scripts/browser_e2e.mjs                 # everything (~45 min, ~40 Gemini cycles)
 //   ~/.local/bin/safe.sh -m 6G node scripts/browser_e2e.mjs --only=load,gallery,P01   # flows or scenario ids
@@ -28,7 +28,6 @@ const PW_DIR = process.env.PLAYWRIGHT_DIR || path.join(ROOT, 'node_modules'); //
 const CHROME = process.env.CHROME_PATH || '/usr/bin/google-chrome';
 const PORT = {
   meta: Number(process.env.E2E_META_PORT || 8797),
-  gads: Number(process.env.E2E_GADS_PORT || 8798),
   app: Number(process.env.E2E_APP_PORT || 8093),
   app2: Number(process.env.E2E_APP2_PORT || 8097),
 };
@@ -36,7 +35,6 @@ const PASSCODE = 'e2e-pass-4821';
 const TTL_MAIN = 120;
 const TTL_SHORT = 20;
 const META = `http://127.0.0.1:${PORT.meta}`;
-const GADS = `http://127.0.0.1:${PORT.gads}`;
 const APP = `http://127.0.0.1:${PORT.app}`;
 const APP2 = `http://127.0.0.1:${PORT.app2}`;
 const META_TOKEN = 'mock-meta-token';
@@ -74,8 +72,6 @@ function baseEnv(extra = {}) {
   return {
     ...process.env,
     META_GRAPH_BASE: `${META}/v27.0`,
-    GOOGLE_ADS_BASE: `${GADS}/v26`,
-    GOOGLE_OAUTH_TOKEN_URL: `${GADS}/token`,
     CATALOG_PATH: path.join(OUT, 'catalog.json'),
     SQLITE_PATH: path.join(OUT, 'adpilot.db'),
     AUDIT_PATH: path.join(OUT, 'audit.jsonl'),
@@ -134,11 +130,10 @@ function runPy(argv, env, label) {
 }
 
 async function startMocks() {
-  startProc('mocks', [PY, '-u', 'scripts/run_mocks.py', '--meta-port', String(PORT.meta), '--google-port', String(PORT.gads)],
-    baseEnv({ MOCK_META_STATE: path.join(OUT, 'mock_meta.json'), MOCK_GADS_STATE: path.join(OUT, 'mock_gads.json'), MOCK_FAULT_SLEEP_S: '6' }),
+  startProc('mocks', [PY, '-u', 'scripts/run_mocks.py', '--meta-port', String(PORT.meta)],
+    baseEnv({ MOCK_META_STATE: path.join(OUT, 'mock_meta.json'), MOCK_FAULT_SLEEP_S: '6' }),
     path.join(OUT, 'mocks.log'));
   await waitHttp(`${META}/__mock__/state`);
-  await waitHttp(`${GADS}/__mock__/state`);
 }
 
 const SERVER_ENV = {
@@ -186,7 +181,7 @@ async function startStack() {
     if (!(await portFree(p))) throw new Error(`port ${p} is busy: refusing to start (another stack uses it)`);
   }
   fs.mkdirSync(OUT, { recursive: true });
-  for (const f of ['mock_meta.json', 'mock_gads.json', 'catalog.json', 'adpilot.db', 'audit.jsonl', 'mocks.log', 'server_main.log', 'server_pass.log']) {
+  for (const f of ['mock_meta.json', 'catalog.json', 'adpilot.db', 'audit.jsonl', 'mocks.log', 'server_main.log', 'server_pass.log']) {
     fs.rmSync(path.join(OUT, f), { force: true });
   }
   fs.rmSync(SHOTS, { recursive: true, force: true });
@@ -220,17 +215,12 @@ function metaId(fragment) {
   for (const c of catalog.meta.campaigns) for (const a of c.adsets) if (a.name.includes(fragment)) return a.id;
   throw new Error(`no Meta ad set like ${fragment}`);
 }
-function gadsId(fragment) {
-  for (const c of catalog.google_ads.campaigns) for (const g of c.ad_groups) if (g.name.includes(fragment)) return g.id;
-  throw new Error(`no ad group like ${fragment}`);
-}
 
-/** name -> {status, budget} for every Meta ad set and Google Ads ad group, read from the mocks' own state. */
+/** name -> {status, budget} for every Meta ad set, read from the mock's own state. */
 async function platformSnapshot() {
-  const [m, g] = await Promise.all([fetch(`${META}/__mock__/state`).then((r) => r.json()), fetch(`${GADS}/__mock__/state`).then((r) => r.json())]);
+  const m = await fetch(`${META}/__mock__/state`).then((r) => r.json());
   const out = {};
   for (const a of Object.values(m.adsets)) out[a.name] = { status: a.status, budget: a.daily_budget == null ? null : Number(a.daily_budget), platform: 'meta' };
-  for (const a of Object.values(g.ad_groups)) out[a.name] = { status: a.status === 'ENABLED' ? 'ACTIVE' : a.status, platform: 'google_ads' };
   return out;
 }
 
@@ -251,15 +241,14 @@ const isCulpritsPaused = (diff) => diff.length === 3 && CULPRITS.every((c) => di
 
 async function resetPlatforms() {
   await fetch(`${META}/__mock__/faults`, { method: 'DELETE' });
-  await fetch(`${GADS}/__mock__/faults`, { method: 'DELETE' });
   if (!(await platformDiff()).length) return;
   runPy(['-c', "import asyncio,sys; sys.path[:0]=['.','scripts']; import voice_e2e as v; asyncio.run(v.reset_platforms())"], baseEnv(), 'reset');
   const left = await platformDiff();
   if (left.length) throw new Error(`reset left changes: ${left.join('; ')}`);
 }
 
-async function armFault(target, rule) {
-  const r = await fetch(`${target === 'meta' ? META : GADS}/__mock__/faults`, {
+async function armFault(rule) {
+  const r = await fetch(`${META}/__mock__/faults`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rule),
   });
   if (!r.ok) throw new Error(`fault not armed: ${r.status} ${await r.text()}`);
@@ -272,12 +261,11 @@ async function graphUpdate(id, fields) {
   if (!r.ok) throw new Error(`graph update ${id}: ${r.status} ${await r.text()}`);
 }
 
-/** Writes the platforms received since `mark` (from the mocks' access log): Meta ad set POSTs and Google mutates. */
+/** Writes Meta received since `mark` (from the mock's access log): ad set POSTs. */
 function writesSince(mark) {
   const text = fs.readFileSync(path.join(OUT, 'mocks.log'), 'utf8').slice(mark.mocks);
   return {
     meta: (text.match(/"POST \/v27\.0\/\d+ HTTP/g) || []).length,
-    gads: (text.match(/"POST \/v26\/customers\/\d+\/adGroups:mutate HTTP/g) || []).length,
   };
 }
 function auditSince(mark) {
@@ -478,7 +466,7 @@ async function hygiene(page) {
     [/\b(PENDING|APPROVED|EXECUTING|DENIED|EXPIRED|SUPERSEDED|PARTIAL|SET_BUDGET|ACTIVATE|PAUSED|ENABLED)\b/, 'raw enum'],
     [/\b(skipped_already|skipped_changed|execute_approved_action|propose_action|diagnose_roas_change|propose_undo|get_performance|list_campaigns|approval_\w+|proposal_created)\b/, 'raw name'],
     [/\b(NaN|undefined)\b|\[object Object\]/, 'NaN/undefined'],
-    [/\b(meta|google_ads) (auth|permission|rate_limit|network|server|unknown|invalid|not_found) error\b/, 'raw platform error'],
+    [/\bmeta (auth|permission|rate_limit|network|server|unknown|invalid|not_found) error\b/, 'raw platform error'],
     [/\bcode \d{2,}\b|fbtrace|OAuthException|\(#\d+\)/, 'raw API error code'],
   ];
   for (const [re, what] of pats) {
@@ -594,7 +582,7 @@ function flow(name, ids, fn, { live = true } = {}) { FLOWS.push({ name, ids, fn,
 // ---------------------------------------------------------------------------- L: load / config / layout
 def('L01', 'Load', 'Status chip shows Connected');
 def('L02', 'Load', 'Model chip shows the configured model');
-def('L03', 'Load', 'Backend chips: Meta/Google Ads local mock, Data SQLite, As-of date');
+def('L03', 'Load', 'Backend chips: Meta local mock, Data SQLite, As-of date');
 def('L04', 'Load', 'Title and favicon');
 def('L05', 'Load', 'No console errors or failed requests on load; fonts loaded');
 def('L16', 'Load', '/healthz and /api/state ok; no secrets in page or state');
@@ -606,7 +594,7 @@ flow('load', ['L01', 'L02', 'L03', 'L04', 'L05', 'L16', 'L17', 'L18'], async (f)
   const s = await page.evaluate(() => ({
     conn: document.getElementById('conn-text').textContent, state: document.getElementById('chip-conn').dataset.state,
     model: document.getElementById('chip-model').textContent, meta: document.getElementById('chip-meta').textContent,
-    gads: document.getElementById('chip-gads').textContent, data: document.getElementById('chip-data').textContent,
+    data: document.getElementById('chip-data').textContent,
     asof: document.getElementById('chip-asof').textContent, title: document.title,
     icon: document.querySelector('link[rel="icon"]')?.getAttribute('href') ?? '', fonts: document.fonts.status,
     imgs: [...document.images].filter((i) => !i.complete || i.naturalWidth === 0).length,
@@ -617,14 +605,16 @@ flow('load', ['L01', 'L02', 'L03', 'L04', 'L05', 'L16', 'L17', 'L18'], async (f)
   rec('L01', s.conn === 'Connected' && s.state === 'connected' && !diff.length, { conn: s.conn, platformDiff: diff }, sh);
   rec('L02', s.model === st.config.model && s.model.length > 3, { chip: s.model, config: st.config.model });
   const asofWant = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${AS_OF}T00:00:00Z`));
-  rec('L03', s.meta === 'local mock' && s.gads === 'local mock' && s.data === 'SQLite' && s.asof === asofWant, { meta: s.meta, gads: s.gads, data: s.data, asof: s.asof, want: asofWant });
+  rec('L03', s.meta === 'local mock' && s.data === 'SQLite' && s.asof === asofWant, { meta: s.meta, data: s.data, asof: s.asof, want: asofWant });
   rec('L04', /AdPilot/.test(s.title) && s.icon.startsWith('data:image/svg+xml'), { title: s.title, icon: s.icon.slice(0, 40) });
   const errs = consoleErrors(page);
   rec('L05', !errs.length && s.fonts === 'loaded' && s.imgs === 0, { errors: errs.slice(0, 5), fonts: s.fonts, brokenImages: s.imgs });
   const health = await (await fetch(`${APP}/healthz`)).json();
   const html = await page.content();
-  const key = (fs.readFileSync(path.join(ROOT, '.env'), 'utf8').match(/GEMINI_API_KEY=(\S+)/) || [])[1] || 'no-key-found';
-  const leak = [html, JSON.stringify(st)].some((t) => t.includes(key) || /mock-meta-token|refresh-token|client-secret/.test(t));
+  // The key as this process got it from the environment (never read from .env here), plus any Google API key shape.
+  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+  const leak = [html, JSON.stringify(st)].some((t) => (key && t.includes(key)) || /AIza[0-9A-Za-z_-]{30,}/.test(t)
+    || /mock-meta-token|refresh-token|client-secret/.test(t));
   rec('L16', health.ok === true && st.config && !leak && st.proposal === null, { health, leak, stateKeys: Object.keys(st.config) });
   // keyboard: Tab from the top
   await page.mouse.click(5, 5);
@@ -779,7 +769,7 @@ flow('gallery', Object.keys(GALLERY), async (f) => {
   const page = await f.open({ waitConnected: false, query: 'replay=gal', setup: (p) => p.route('**/replay/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(msgs) })) });
   for (const [id, [state, mk, want]] of Object.entries(GALLERY)) {
     const p = mk();
-    msgs = [{ type: 'config', model: 'gemini-live', meta_mode: 'local mock', google_ads_mode: 'local mock', data_backend: 'sqlite', audit_backend: 'jsonl', as_of: AS_OF, proposal_ttl_s: 120, _t: 0 },
+    msgs = [{ type: 'config', model: 'gemini-live', meta_mode: 'local mock', data_backend: 'sqlite', audit_backend: 'jsonl', as_of: AS_OF, proposal_ttl_s: 120, _t: 0 },
       { type: 'proposal', proposal: p, _t: 0.1 }];
     if (state === 'DENIED') msgs.push({ type: 'audit', record: { id: 'a1', event: 'approval_deny', at_ist: nowIst(), proposal_id: p.id, text: 'nahi', source: 'voice' }, _t: 0.2 });
     await page.goto(`${APP}/?replay=gal_${id.toLowerCase()}`, { waitUntil: 'load' });
@@ -802,7 +792,7 @@ def('X04', 'Conversation', 'A 2000-char unbroken message wraps (no horizontal sc
 flow('feed', ['X03', 'X04'], async (f) => {
   let body = '[]';
   const page = await f.open({ waitConnected: false, query: 'replay=none', vp: { width: 1280, height: 800 }, setup: (p) => p.route('**/replay/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body })) });
-  const msgs = [{ type: 'config', model: 'gemini-live', meta_mode: 'local mock', google_ads_mode: 'local mock', data_backend: 'sqlite', audit_backend: 'jsonl', as_of: AS_OF, proposal_ttl_s: 120, _t: 0 }];
+  const msgs = [{ type: 'config', model: 'gemini-live', meta_mode: 'local mock', data_backend: 'sqlite', audit_backend: 'jsonl', as_of: AS_OF, proposal_ttl_s: 120, _t: 0 }];
   for (let i = 0; i < 300; i++) msgs.push({ type: 'transcript', role: i % 2 ? 'agent' : 'user', text: `Message ${i}: the Wedding Season Sale ROAS is fine today.`, final: true, typed: i % 2 === 0, _t: i * 0.04 });
   body = JSON.stringify(msgs);
   await page.goto(`${APP}/?replay=long`, { waitUntil: 'load' });
@@ -1261,7 +1251,7 @@ flow('undo', ['U01', 'U02', 'M03'], async (f) => {
   rec('M03', m2.hist.length >= 1 && checkMetricsFormat(m2).fmtOk && m2.text !== m1.text && !m2.hist.some((h) => /NaN|undefined/.test(h)), { first: m1.state, second: m2.state, history: m2.hist }, sh3);
 });
 
-// ---------------------------------------------------------------------------- budget + Google Ads
+// ---------------------------------------------------------------------------- budget
 def('U04', 'Budget', '"Cut the budget of Retargeting 30d by 20%" → "Change this budget?" ₹10,000 → ₹8,000/day; approve → mock 800000');
 flow('budget', ['U04'], async (f) => {
   const page = await f.open();
@@ -1297,43 +1287,6 @@ flow('budget_over', ['U06'], async (f) => {
   rec('U06', newBudgets.every((b) => b >= 7000) && !diff.length && writesSince(mark).meta === 0, { card: a.state, title: a.title, items: a.items, agent: agent.slice(0, 220), platformDiff: diff }, sh);
 });
 
-def('U05', 'Google Ads', 'Google Ads ad group pause: "Pause 1 ad group?" → DONE "1 ad group paused on Google Ads"; mock PAUSED');
-def('F10', 'Faults', 'Google Ads quota (429 once) is retried: DONE; mock ad group PAUSED');
-flow('google_quota', ['U05', 'F10'], async (f) => {
-  const page = await f.open();
-  await typeSend(page, 'Pause the Ayurvedic Gifts ad group on Google Ads.');
-  await waitApproval(page, ['PENDING'], 90000).catch(async () => { await quotaCheck(page); throw new Retryable('no google proposal'); });
-  await page.waitForTimeout(800);
-  const a = await approvalInfo(page);
-  const sh = await f.shot(page, 'U05', 'google_pending');
-  await armFault('google', { match: { method: 'POST', path_regex: 'adGroups:mutate' }, times: 1, response: 'quota' });
-  const mark = takeMark();
-  await page.click('#approval .btn-approve');
-  const st = await waitApproval(page, TERMINAL, 120000);
-  await page.waitForTimeout(2500);
-  const a2 = await approvalInfo(page);
-  const diff = await platformDiff();
-  const sh2 = await f.shot(page, 'U05', 'google_done');
-  rec('U05', a.title === 'Pause 1 ad group?' && a.items.some((i) => /Google Ads/.test(i)) && st === 'DONE' && a2.title === '1 ad group paused on Google Ads', { pending: a.title, items: a.items, done: a2.title }, [sh, sh2]);
-  rec('F10', st === 'DONE' && diff.length === 1 && /Ayurvedic Gifts: ACTIVE->PAUSED/.test(diff[0]) && writesSince(mark).gads >= 2, { state: st, platformDiff: diff, writes: writesSince(mark), results: a2.results }, sh2);
-});
-
-def('F11', 'Faults', 'Google Ads auth failure (401): FAILED with a plain reason; mock ad group still ENABLED');
-flow('google_unauth', ['F11'], async (f) => {
-  const page = await f.open();
-  await typeSend(page, 'Pause the Ayurvedic Gifts ad group on Google Ads.');
-  await waitApproval(page, ['PENDING'], 90000).catch(async () => { await quotaCheck(page); throw new Retryable('no google proposal'); });
-  await armFault('google', { match: { method: 'POST', path_regex: 'adGroups:mutate' }, times: 10, response: { status: 401, body: { error: { code: 401, status: 'UNAUTHENTICATED', message: 'Request had invalid authentication credentials.' } } } });
-  await page.click('#approval .btn-approve');
-  const st = await waitApproval(page, TERMINAL, 120000);
-  await page.waitForTimeout(3000);
-  const a = await approvalInfo(page);
-  const bad = await hygiene(page);
-  const diff = await platformDiff();
-  const sh = await f.shot(page, 'F11', 'google_401');
-  rec('F11', st === 'FAILED' && !diff.length && !bad.length && a.details.every((d) => d.length > 5), { state: st, title: a.title, details: a.details, hygiene: bad, platformDiff: diff }, sh);
-});
-
 // ---------------------------------------------------------------------------- Meta faults
 const POST = { method: 'POST', path_regex: '^/v27\\.0/\\d+$' };
 function faultFlow(id, title, rule, expect) {
@@ -1341,7 +1294,7 @@ function faultFlow(id, title, rule, expect) {
   flow(`fault_${id}`, [id, ...(expect.also ?? [])], async (f) => {
     const page = await f.open();
     await propose(page);
-    if (rule) await armFault('meta', typeof rule === 'function' ? rule() : rule);
+    if (rule) await armFault(typeof rule === 'function' ? rule() : rule);
     if (expect.before) await expect.before();
     const mark = takeMark();
     await page.click('#approval .btn-approve');
@@ -1419,7 +1372,7 @@ flow('budget_changed', ['F13'], async (f) => {
 def('F14', 'Faults', 'Meta reads fail before proposing (token expired on GET): no proposal, agent explains; nothing changed');
 flow('reads_fail', ['F14'], async (f) => {
   const page = await f.open();
-  await armFault('meta', { match: { method: 'GET' }, times: 80, response: 'token_expired' });
+  await armFault({ match: { method: 'GET' }, times: 80, response: 'token_expired' });
   const mark = takeMark();
   await page.locator('.try-q', { hasText: EN_Q }).click();
   await page.waitForTimeout(35000);
@@ -1578,7 +1531,7 @@ flow('performance_on_screen', ['P20', 'P21'], async (f) => {
     head: [...x.querySelectorAll('th')].map((e) => e.textContent), rows: x.querySelectorAll('tbody tr').length }));
   const sh2 = await f.shot(page, 'P21', 'campaign');
   const card = await approvalInfo(page);
-  rec('P21', /Always-on Prospecting/.test(b.title || '') && b.head[0] === 'Ad set' && b.rows === 3 && writesSince(mark).meta + writesSince(mark).gads === 0 && card.state !== 'PENDING',
+  rec('P21', /Always-on Prospecting/.test(b.title || '') && b.head[0] === 'Ad set' && b.rows === 3 && writesSince(mark).meta === 0 && card.state !== 'PENDING',
     { ...b, card: card.state, writes: writesSince(mark) }, [sh2]);
 });
 
@@ -1760,6 +1713,441 @@ flow('mic_blocked', ['V08'], async (f) => {
   rec('V08', s.title === 'Microphone access is blocked.' && /type/i.test(s.text) && s.mic === 'idle' && !(await platformDiff()).length, s, sh);
 });
 
+// ---------------------------------------------------------------------------- v2: drill-down, breakdown, brief, fix plan, budget move
+// Y: rendered from synthetic server messages (no Gemini, no platform). Z: live, typed path, with the mock checked.
+const V2_CFG = () => ({ type: 'config', model: 'gemini-live', meta_mode: 'local mock', data_backend: 'sqlite', audit_backend: 'jsonl', as_of: AS_OF, proposal_ttl_s: 120, _t: 0 });
+const XSS_IMG = '<img src=x onerror="window.__xss=1">';
+const XSS_SCRIPT = '<script>window.__xss=2</script>';
+function v2Drill(level = 'ad_set', over = {}) {
+  const rows = level === 'ad'
+    ? [{ name: 'Video 07', parent: 'WS | Women 25-44 | Metros | Video 07', creative_id: 'WS-VID-07', format: 'video', spend: 15210.4, roas: 0.41, roas_before: 2.9, roas_change_pct: -85.9, ctr_pct: 0.9, frequency: 4.213, share_of_spend_pct: 31.7 },
+      { name: 'Video 04', parent: 'WS | Women 25-44 | Metros | Video 07', creative_id: 'WS-VID-04', format: 'video', spend: 1790, roas: 2.41, roas_before: 2.3, roas_change_pct: 4.8, ctr_pct: 1.2, frequency: 1.35, share_of_spend_pct: 3.7 },
+      { name: 'Static 11', parent: 'WS | Broad India | Static 11', creative_id: 'WS-STA-11', format: 'image', spend: 900, roas: 3.07, roas_before: null, roas_change_pct: null, ctr_pct: null, frequency: null, share_of_spend_pct: 1.9 }]
+    : [{ name: 'WS | Women 25-44 | Metros | Video 07', parent: 'Wedding Season Sale', spend: 112000, roas: 1.9, roas_before: 2.95, roas_change_pct: -35.6, ctr_pct: 1.1, frequency: null, share_of_spend_pct: 30.1 },
+      { name: 'WS | Retargeting 30d | Carousel 03', parent: 'Wedding Season Sale', spend: 70000, roas: 3.94, roas_before: 3.5, roas_change_pct: 12.6, ctr_pct: 1.6, frequency: null, share_of_spend_pct: 18.8 },
+      { name: 'WS | Gifting Interests | Static 11', parent: 'Wedding Season Sale', spend: 56000, roas: 2.6, roas_before: 2.6, roas_change_pct: 0, ctr_pct: 1.2, frequency: null, share_of_spend_pct: 15 }];
+  return { type: 'drilldown', drilldown: { title: level === 'ad' ? 'Wedding Season Sale by ad' : 'Wedding Season Sale by ad set', level, period: 'last 7 days', start: '2026-12-05', end: '2026-12-11', compare_label: '28 Nov – 4 Dec 2026', rows, ...over }, _t: 0.1 };
+}
+function v2Breakdown(over = {}) {
+  return { type: 'breakdown', breakdown: { title: 'Winter Body Care by placement', dimension: 'placement', period: 'last 14 days', start: '2026-11-28', end: '2026-12-11',
+    values: [{ value: 'feed', label: 'Feed', spend: 61000, share_of_spend_pct: 38.4, roas: 3.12, roas_vs_rest: 1.4, flag: null },
+      { value: 'audience_network', label: 'Audience Network', spend: 52700, share_of_spend_pct: 33.2, roas: 0.74, roas_vs_rest: 0.25, flag: 'leak' },
+      { value: 'reels', label: 'Reels', spend: 25000, share_of_spend_pct: 15.7, roas: 4.9, roas_vs_rest: 2.1, flag: 'strong' },
+      { value: 'stories', label: 'Stories', spend: 20000, share_of_spend_pct: 12.6, roas: null, roas_vs_rest: null, flag: null }],
+    note: 'Winter Body Care by placement: Audience Network took 33% of the spend at ROAS 0.74 vs 2.99 for the rest: a leak (about ₹6,578 a day, estimate).', ...over }, _t: 0.2 };
+}
+const V2_FIXES = [
+  ['F1', 'pause_adsets', 'Pause the 3 Wedding Season Sale ad sets running Video 07', 'Wedding Season Sale', 13988.88, true],
+  ['F2', 'advice', 'Cut Audience Network in Winter Body Care', 'Winter Body Care', 6577.53, false],
+  ['F3', 'shift_budget', 'Move ₹2,400 a day from Advantage+ Audience to Past Purchasers 365d', 'Bestseller Combos', 3829.1, true],
+  ['F4', 'advice', 'Lower bids for Uttar Pradesh in Bestseller Combos', 'Bestseller Combos', 2927.4, false],
+  ['F5', 'advice', 'Leave out 45-54 and 55-64 in Always-on Prospecting', 'Always-on Prospecting', 1633.76, false],
+  ['F6', 'advice', 'Refresh Creator video 41 in Serum Video Viewers', 'Kumkumadi Serum Launch', 1161.2, false],
+  ['F7', 'advice', 'Test a separate ad set for desktop in Bestseller Combos', 'Bestseller Combos', null, false],
+  ['F8', 'advice', 'Test a separate ad set for Maharashtra in Bestseller Combos', 'Bestseller Combos', null, false]];
+function v2Plan({ scope = 'Whole account', status = {}, fixes = V2_FIXES } = {}) {
+  return { type: 'plan', plan: { scope, fixes: fixes.map(([fix_id, kind, title, campaign_name, impact, actionable], i) => ({ fix_id, rank: i + 1, kind, title, campaign_name, impact_inr_per_day: impact, actionable,
+    status: status[fix_id]?.[0] ?? (actionable ? 'open' : 'advice'), proposal_id: status[fix_id]?.[1] ?? null })) }, _t: 0.3 };
+}
+function v2Brief(over = {}) {
+  return { type: 'brief', brief: { day: '2026-12-11', account: { spend: 247499, revenue: 606372, roas: 2.45, baseline_daily_spend: 240000, baseline_daily_revenue: 688800, baseline_roas: 2.87, roas_change_pct: -14.6 },
+    issues: [{ rank: 1, kind: 'creative_collapse', severity: 'issue', headline: 'Wedding Season Sale: 3 ad sets on Video 07 returned ROAS 0.71 vs 2.92 usually and lost ₹13,989 yesterday', campaign_name: 'Wedding Season Sale', impact_inr_per_day: 13988.88, fix_id: 'F1' },
+      { rank: 2, kind: 'placement_leak', severity: 'issue', headline: 'Winter Body Care: Audience Network took 33% of the spend at ROAS 0.74 vs 2.99 for the rest', campaign_name: 'Winter Body Care', impact_inr_per_day: 6577.53, fix_id: 'F2' }],
+    opportunities: [{ rank: 1, kind: 'capped_winner', severity: 'opportunity', headline: 'Bestseller Combos: Past Purchasers 365d spends 99% of its ₹8,000 daily budget at ROAS 4.91', campaign_name: 'Bestseller Combos', impact_inr_per_day: 3829.1, fix_id: 'F3' },
+      { rank: 2, kind: 'strong_segment', severity: 'opportunity', headline: 'Bestseller Combos: desktop returned ROAS 4.87, 1.7 times the rest', campaign_name: 'Bestseller Combos', impact_inr_per_day: null, fix_id: null }],
+    healthy_campaigns: ['Hair Care Evergreen', 'Catalog Remarketing', 'South India Expansion'], ...over }, _t: 0.4 };
+}
+function v2ShiftProposal(state = 'PENDING', extra = {}) {
+  const items = [{ platform: 'meta', object_id: '120000000000101', name: 'AO | Advantage+ Audience | Static 09', action: 'SET_BUDGET', before_status: 'ACTIVE', before_daily_budget_minor: 1100000, new_daily_budget_minor: 860000, result: '', detail: '' },
+    { platform: 'meta', object_id: '120000000000102', name: 'BC | Past Purchasers 365d | Collection 61', action: 'SET_BUDGET', before_status: 'ACTIVE', before_daily_budget_minor: 800000, new_daily_budget_minor: 1040000, result: '', detail: '' }];
+  if (state === 'DONE') items.forEach((i) => { i.result = 'done'; i.detail = 'verified by reading it back'; });
+  return { id: 'p_5a1f00c0de', items, reason: 'Move ₹2,400 a day from Advantage+ Audience to Past Purchasers 365d.', created_at_ist: nowIst(), kind: 'change', state,
+    approval_text: state === 'DONE' ? 'haan daal do' : '', approval_source: state === 'DONE' ? 'voice' : '', approval_at_ist: state === 'DONE' ? nowIst() : '', last_verdict: '', notes: [], ...extra };
+}
+
+async function v2Show(page, name, msgs, setMsgs, waitFor) {
+  setMsgs(msgs);
+  await page.goto(`${APP}/?replay=${name}&at=999`, { waitUntil: 'load' });
+  if (waitFor) await page.waitForSelector(waitFor, { timeout: 10000 });
+  await page.waitForTimeout(300);
+}
+const v2Table = (page) => page.evaluate(() => {
+  const t = document.querySelector('#findings-body table');
+  if (!t) return null;
+  return {
+    head: [...t.querySelectorAll('thead th')].map((x) => x.textContent.trim()),
+    rows: [...t.querySelectorAll('tbody tr')].map((tr) => ({ cls: tr.className, cells: [...tr.querySelectorAll('td')].map((td) => ({ text: td.textContent.trim().replace(/\s+/g, ' '), cls: td.className })),
+      tag: tr.querySelector('.tag')?.textContent ?? null, tagCls: tr.querySelector('.tag')?.className ?? null,
+      bar: tr.querySelector('.bar-fill')?.style.width ?? null, barHidden: tr.querySelector('.bar')?.getAttribute('aria-hidden') ?? null })),
+    caption: t.querySelector('caption')?.textContent ?? null, captionSr: t.querySelector('caption')?.classList.contains('sr-only') ?? false,
+    captionVisible: (() => { const c = t.querySelector('caption'); if (!c) return false; const r = c.getBoundingClientRect(); return r.width > 2 && r.height > 2; })(),
+    title: document.querySelector('#findings-body .f-campaign')?.textContent ?? null,
+    day: document.getElementById('findings-day').textContent,
+    notes: [...document.querySelectorAll('#findings-body .f-note')].map((n) => n.textContent),
+  };
+});
+const v2PlanInfo = (page) => page.evaluate(() => ({
+  hidden: document.getElementById('plan').hidden,
+  aside: document.getElementById('plan-aside').textContent,
+  account: document.querySelector('#plan-brief .brief-account')?.textContent ?? null,
+  groups: [...document.querySelectorAll('#plan-brief .brief-group')].map((g) => ({ head: g.querySelector('.brief-head')?.textContent, items: [...g.querySelectorAll('li')].map((li) => ({ text: li.querySelector('.brief-text')?.textContent, meta: li.querySelector('.brief-meta')?.textContent, chip: li.querySelector('.chip-id')?.textContent ?? null })) })),
+  briefNotes: [...document.querySelectorAll('#plan-brief .f-note')].map((n) => n.textContent),
+  fixes: [...document.querySelectorAll('#plan-list li.fix')].map((li) => ({ id: li.querySelector('.fix-id')?.textContent, title: li.querySelector('.fix-title')?.textContent, sub: li.querySelector('.fix-sub')?.textContent, chip: li.querySelector('.chip')?.textContent, chipCls: li.querySelector('.chip')?.className })),
+  listLabel: document.querySelector('#plan-list ol')?.getAttribute('aria-label') ?? null,
+  listNotes: [...document.querySelectorAll('#plan-list .f-note')].map((n) => n.textContent),
+  heading: document.getElementById('plan-title')?.textContent ?? null, labelled: document.getElementById('plan').getAttribute('aria-labelledby'),
+}));
+const chipOf = (info, id) => info.fixes.find((x) => x.id === id)?.chip ?? null;
+
+def('Y01', 'v2 render', 'Drill-down by ad set: Ad set/Spend/ROAS/Change columns, change tones (down red, up green), sr-only caption, period note');
+def('Y02', 'v2 render', 'Drill-down by ad: Freq column with 2 decimals, "–" for a missing frequency or change, parent ad set under each ad');
+def('Y03', 'v2 render', 'Breakdown: Leak tag (bad) on Audience Network with a red ROAS, Strong tag on Reels, share bars sized to the payload, vs-rest ×, note');
+def('Y04', 'v2 render', 'Morning brief: plan card shown, account line, issues then opportunities with ≈ ₹/day estimates and fix chips, "Nothing to fix" line, dated aside');
+def('Y05', 'v2 render', 'Fix plan: 8 ranked fixes, impact "≈ ₹X/day, estimate" or "not estimated", chips Can do / Advice');
+const V2_CHIP_STATES = { Y06: ['PENDING', 'Waiting for yes'], Y07: ['DONE', 'Done'], Y08: ['DENIED', 'Declined'], Y09: ['EXPIRED', 'Expired'], Y10: ['PARTIAL', 'Partly done'], Y11: ['FAILED', 'Failed'], Y12: ['SUPERSEDED', 'Can do'] };
+for (const [id, [st, chip]] of Object.entries(V2_CHIP_STATES)) def(id, 'v2 render', `Plan chip follows its proposal: ${st} → "${chip}" (other chips and the brief unchanged)`);
+def('Y13', 'v2 render', 'A plan status update keeps the brief; a plan for another scope drops it');
+def('Y14', 'v2 render', 'An empty plan says "<scope>: nothing to fix."');
+def('Y15', 'v2 render', 'Budget-move approval card: "Move ₹2,400 a day?", From/To rows with ₹11,000 → ₹8,600 and ₹8,000 → ₹10,400, Approve/Reject named for the move, amber');
+def('Y16', 'v2 render', 'Budget move done: "₹2,400 a day moved on Meta", green, both rows done');
+def('Y17', 'v2 render', 'Two budget changes that are not a move (unequal) stay "Change 2 budgets?" with Budget rows, no From/To');
+def('Y18', 'v2 render', 'XSS: <script>/<img onerror> in drill-down, breakdown, brief, plan and approval names render as text; nothing runs, no element injected');
+def('Y19', 'v2 render', 'Mobile 360 px: drill-down, breakdown, brief + plan and the budget-move card fit without horizontal scroll');
+def('Y20', 'v2 render', 'Mobile 390 px: drill-down, breakdown, brief + plan and the budget-move card fit without horizontal scroll');
+def('Y21', 'v2 render', 'Missing numbers (null ROAS/spend/impact, empty account) show "–"/"not estimated": no NaN, undefined or raw enums');
+def('Y22', 'v2 render', 'No console errors or failed requests while rendering every v2 payload');
+def('Y23', 'v2 render', 'Plan card a11y: labelled by "Fix plan", list named, every chip and tag ≥ 4.5:1 contrast');
+flow('v2_render', ['Y01', 'Y02', 'Y03', 'Y04', 'Y05', ...Object.keys(V2_CHIP_STATES), 'Y13', 'Y14', 'Y15', 'Y16', 'Y17', 'Y18', 'Y19', 'Y20', 'Y21', 'Y22', 'Y23'], async (f) => {
+  let body = '[]';
+  const setMsgs = (m) => { body = JSON.stringify(m); };
+  const page = await f.open({ waitConnected: false, query: 'replay=v2', setup: (p) => p.route('**/replay/**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body })) });
+  const cfg = V2_CFG();
+
+  await v2Show(page, 'v2_drill', [cfg, v2Drill('ad_set')], setMsgs, '#findings-body table');
+  const d1 = await v2Table(page);
+  const tones = d1.rows.map((r) => r.cells[3]?.cls ?? '');
+  rec('Y01', d1.head.join('|') === 'Ad set|Spend|ROAS|Change' && d1.rows.length === 3 && tones[0] === 'chg-down' && tones[1] === 'chg-up' && !tones[2]
+    && d1.rows[0].cells[3].text === '−35.6%' && d1.rows[1].cells[3].text === '+12.6%' && d1.rows[0].cells[0].text.startsWith('Women 25-44 · Metros · Video 07')
+    && d1.captionSr && !d1.captionVisible && /highest spend first/.test(d1.caption) && d1.title === 'Wedding Season Sale by ad set'
+    && d1.notes.some((n) => /compared with 28 Nov – 4 Dec 2026/.test(n)) && /5 Dec – 11 Dec 2026/.test(d1.day),
+  { head: d1.head, tones, changes: d1.rows.map((r) => r.cells[3]?.text), name0: d1.rows[0].cells[0].text, caption: d1.caption, day: d1.day, notes: d1.notes }, await f.shot(page, 'Y01', 'drill_adset'));
+
+  await v2Show(page, 'v2_drill_ad', [cfg, v2Drill('ad')], setMsgs, '#findings-body table');
+  const d2 = await v2Table(page);
+  rec('Y02', d2.head.join('|') === 'Ad|Spend|ROAS|Change|Freq' && d2.rows[0].cells[4].text === '4.21' && d2.rows[2].cells[4].text === '–' && d2.rows[2].cells[3].text === '–'
+    && /^Video 07/.test(d2.rows[0].cells[0].text) && /Women 25-44 · Metros · Video 07/.test(d2.rows[0].cells[0].text) && d2.rows[0].cells[2].text === '0.41',
+  { head: d2.head, rows: d2.rows.map((r) => r.cells.map((c) => c.text).join(' | ')) }, await f.shot(page, 'Y02', 'drill_ad'));
+
+  await v2Show(page, 'v2_bd', [cfg, v2Breakdown()], setMsgs, '#findings-body table');
+  const b = await v2Table(page);
+  const an = b.rows.find((r) => r.cells[0].text.startsWith('Audience Network'));
+  const reels = b.rows.find((r) => r.cells[0].text.startsWith('Reels'));
+  const feed = b.rows.find((r) => r.cells[0].text.startsWith('Feed'));
+  rec('Y03', an && an.tag === 'Leak' && /tag-leak/.test(an.tagCls) && /row-cause/.test(an.cls) && an.cells[2].cls === 'cell-bad' && an.cells[2].text === '0.74' && an.bar === '33.2%' && /33\.2%/.test(an.cells[1].text)
+    && an.cells[3].text === '0.25×' && reels?.tag === 'Strong' && /tag-strong/.test(reels.tagCls) && feed && !feed.tag && feed.bar === '38.4%' && b.rows.every((r) => r.barHidden === 'true')
+    && b.captionSr && /placement/.test(b.caption) && b.notes.some((n) => /Audience Network took 33%/.test(n)) && b.title === 'Winter Body Care by placement',
+  { head: b.head, rows: b.rows.map((r) => `${r.cells.map((c) => c.text).join(' | ')} [${r.tag ?? ''}] bar=${r.bar}`), caption: b.caption }, await f.shot(page, 'Y03', 'breakdown'));
+
+  await v2Show(page, 'v2_brief', [cfg, v2Plan(), v2Brief()], setMsgs, '#plan:not([hidden]) .brief-account');
+  const p1 = await v2PlanInfo(page);
+  const iss = p1.groups.find((g) => g.head === 'Issues');
+  const opp = p1.groups.find((g) => g.head === 'Opportunities');
+  rec('Y04', !p1.hidden && /Yesterday ₹2,47,499 at ROAS 2\.45 vs 2\.87 the 7 days before \(−14\.6%\)/.test(p1.account) && p1.aside === `Brief for ${new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date('2026-12-11T00:00:00Z'))}`
+    && iss?.items.length === 2 && /≈ ₹13,989\/day, estimate/.test(iss.items[0].meta) && iss.items[0].chip === 'F1' && /^Wedding Season Sale/.test(iss.items[0].text)
+    && opp?.items.length === 2 && opp.items[1].chip === null && /not estimated/.test(opp.items[1].meta) && p1.groups[0].head === 'Issues'
+    && p1.briefNotes.includes('Nothing to fix: Hair Care Evergreen, Catalog Remarketing, South India Expansion.'),
+  { account: p1.account, aside: p1.aside, groups: p1.groups.map((g) => `${g.head}: ${g.items.map((i) => `${i.chip ?? '-'} ${i.meta}`).join('; ')}`), notes: p1.briefNotes }, await f.shot(page, 'Y04', 'brief', true));
+  const chips = Object.fromEntries(p1.fixes.map((x) => [x.id, x.chip]));
+  rec('Y05', p1.fixes.length === 8 && p1.fixes.map((x) => x.id).join() === 'F1,F2,F3,F4,F5,F6,F7,F8' && chips.F1 === 'Can do' && chips.F3 === 'Can do' && ['F2', 'F4', 'F5', 'F6', 'F7', 'F8'].every((k) => chips[k] === 'Advice')
+    && /Wedding Season Sale · ≈ ₹13,989\/day, estimate/.test(p1.fixes[0].sub) && /not estimated/.test(p1.fixes[6].sub) && /biggest estimated gain first/.test(p1.listLabel ?? '')
+    && p1.listNotes.some((n) => /Each change gets its own yes/.test(n)),
+  { chips, sub0: p1.fixes[0].sub, sub6: p1.fixes[6].sub, label: p1.listLabel }, await f.shot(page, 'Y05', 'plan'));
+
+  for (const [id, [st, chip]] of Object.entries(V2_CHIP_STATES)) {
+    const prop = gProposal(st);
+    prop.id = 'p_f1c0ffee00';
+    await v2Show(page, `v2_chip_${st.toLowerCase()}`, [cfg, v2Plan({ status: { F1: ['proposed', prop.id] } }), v2Brief(), { type: 'proposal', proposal: prop, _t: 0.5 }], setMsgs, '#plan:not([hidden]) li.fix');
+    const info = await v2PlanInfo(page);
+    const others = info.fixes.filter((x) => x.id !== 'F1').map((x) => x.chip);
+    rec(id, chipOf(info, 'F1') === chip && others.join() === 'Advice,Can do,Advice,Advice,Advice,Advice,Advice' && info.groups.length === 2,
+      { state: st, F1: chipOf(info, 'F1'), others, briefKept: info.groups.length === 2 }, await f.shot(page, id, `chip_${st.toLowerCase()}`));
+  }
+
+  await v2Show(page, 'v2_keep', [cfg, v2Plan(), v2Brief(), v2Plan({ status: { F1: ['proposed', 'p_aaaaaaaa00'] } })], setMsgs, '#plan:not([hidden]) li.fix');
+  const k1 = await v2PlanInfo(page);
+  await v2Show(page, 'v2_drop', [cfg, v2Plan(), v2Brief(), v2Plan({ scope: 'Catalog Remarketing', fixes: [] })], setMsgs, '#plan:not([hidden]) #plan-list .f-note');
+  const k2 = await v2PlanInfo(page);
+  rec('Y13', k1.groups.length === 2 && chipOf(k1, 'F1') === 'Waiting for yes' && k2.groups.length === 0 && !k2.account && k2.aside === 'Catalog Remarketing',
+    { keptGroups: k1.groups.length, chip: chipOf(k1, 'F1'), droppedGroups: k2.groups.length, account: k2.account, aside: k2.aside });
+  rec('Y14', k2.fixes.length === 0 && k2.listNotes.includes('Catalog Remarketing: nothing to fix.'), { notes: k2.listNotes }, await f.shot(page, 'Y14', 'empty_plan'));
+
+  await v2Show(page, 'v2_move', [cfg, { type: 'proposal', proposal: v2ShiftProposal('PENDING'), _t: 0.1 }], setMsgs, '#approval[data-state="PENDING"]');
+  const m1 = await approvalInfo(page);
+  const actions = await page.$$eval('#approval .item-action', (l) => l.map((e) => e.textContent.trim()));
+  rec('Y15', m1.title === 'Move ₹2,400 a day?' && actions.join() === 'From,To' && m1.items.some((i) => /Advantage\+ Audience/.test(i) && /₹11,000 → ₹8,600\/day/.test(i))
+    && m1.items.some((i) => /Past Purchasers 365d/.test(i) && /₹8,000 → ₹10,400\/day/.test(i)) && m1.buttons.map((x) => x.text).join() === 'Approve,Reject'
+    && m1.buttons[0].aria === 'Approve: Move ₹2,400 a day' && borderFamily(m1) === 'amber' && !(await hygiene(page)).length,
+  { title: m1.title, actions, items: m1.items, buttons: m1.buttons, colour: borderFamily(m1) }, await f.shot(page, 'Y15', 'move_pending'));
+  await v2Show(page, 'v2_move_done', [cfg, { type: 'proposal', proposal: v2ShiftProposal('DONE'), _t: 0.1 }], setMsgs, '#approval[data-state="DONE"]');
+  const m2 = await approvalInfo(page);
+  rec('Y16', m2.title === '₹2,400 a day moved on Meta' && borderFamily(m2) === 'green' && m2.results.length === 2 && m2.results.every((r) => r === 'done') && !m2.buttons.length,
+    { title: m2.title, colour: borderFamily(m2), results: m2.results }, await f.shot(page, 'Y16', 'move_done'));
+  const uneq = v2ShiftProposal('PENDING');
+  uneq.items[1].new_daily_budget_minor = 900000;
+  await v2Show(page, 'v2_two_budgets', [cfg, { type: 'proposal', proposal: uneq, _t: 0.1 }], setMsgs, '#approval[data-state="PENDING"]');
+  const m3 = await approvalInfo(page);
+  const actions3 = await page.$$eval('#approval .item-action', (l) => l.map((e) => e.textContent.trim()));
+  rec('Y17', m3.title === 'Change 2 budgets?' && actions3.join() === 'Budget,Budget', { title: m3.title, actions: actions3 });
+
+  // XSS: every new renderer gets hostile names
+  const evil = `${XSS_SCRIPT}${XSS_IMG}`;
+  const dx = v2Drill('ad', { title: `Evil ${evil}` });
+  dx.drilldown.rows[0].name = `Video ${XSS_IMG}`; dx.drilldown.rows[0].parent = `WS | ${XSS_SCRIPT} | x`;
+  const bx = v2Breakdown({ title: `BD ${XSS_IMG}`, note: `note ${XSS_SCRIPT}` });
+  bx.breakdown.values[1].label = `AN ${XSS_IMG}`;
+  const px = v2Plan({ scope: `Scope ${XSS_IMG}` });
+  px.plan.fixes[0].title = `Pause ${XSS_SCRIPT}`; px.plan.fixes[1].campaign_name = `Camp ${XSS_IMG}`;
+  const brx = v2Brief({ healthy_campaigns: [`Healthy ${XSS_IMG}`] });
+  brx.brief.issues[0].headline = `Headline ${XSS_SCRIPT}${XSS_IMG}`;
+  const sx = v2ShiftProposal('PENDING');
+  sx.items[0].name = `AO | ${XSS_IMG} | 09`; sx.reason = `Reason ${XSS_SCRIPT}`;
+  const xssChecks = [];
+  for (const [name, msgs, sel] of [['v2_xss_drill', [cfg, dx], '#findings-body table'], ['v2_xss_bd', [cfg, bx], '#findings-body table'],
+    ['v2_xss_plan', [cfg, px, brx], '#plan:not([hidden]) li.fix'], ['v2_xss_move', [cfg, { type: 'proposal', proposal: sx, _t: 0.1 }], '#approval[data-state="PENDING"]']]) {
+    await v2Show(page, name, msgs, setMsgs, sel);
+    await page.waitForTimeout(400);
+    xssChecks.push(await page.evaluate((nm) => ({ name: nm, ran: window.__xss ?? null,
+      injected: document.querySelectorAll('main img[src="x"], main script, #findings img, #plan img, #approval img, #plan script, #findings script, #approval script').length,
+      literal: /<script>|<img src=x/.test(document.body.innerText) }), name));
+  }
+  rec('Y18', xssChecks.every((x) => x.ran === null && x.injected === 0 && x.literal), xssChecks, await f.shot(page, 'Y18', 'xss_move'));
+
+  // mobile widths
+  for (const [id, w] of [['Y19', 360], ['Y20', 390]]) {
+    await page.setViewportSize({ width: w, height: 800 });
+    const res = []; const shots = [];
+    for (const [name, msgs, sel] of [['v2_m_drill', [cfg, v2Drill('ad')], '#findings-body table'], ['v2_m_bd', [cfg, v2Breakdown()], '#findings-body table'],
+      ['v2_m_plan', [cfg, v2Plan(), v2Brief()], '#plan:not([hidden]) li.fix'], ['v2_m_move', [cfg, { type: 'proposal', proposal: v2ShiftProposal('PENDING'), _t: 0.1 }], '#approval[data-state="PENDING"]']]) {
+      await v2Show(page, name, msgs, setMsgs, sel);
+      const o = await overflowInfo(page);
+      res.push({ name, sw: o.sw, offenders: o.offenders });
+      shots.push(await f.shot(page, id, `${name}_${w}`, true));
+    }
+    rec(id, res.every((r) => r.sw <= w), res, shots);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // missing numbers
+  const dn = v2Drill('ad_set'); dn.drilldown.rows[0] = { name: 'WS | Women 25-44 | Metros | Video 07', parent: null, spend: null, roas: null, roas_change_pct: null };
+  const bn = v2Breakdown(); bn.breakdown.values[0].share_of_spend_pct = null; bn.breakdown.values[0].roas_vs_rest = null; bn.breakdown.values[0].roas = null;
+  const brn = v2Brief({ account: {} }); brn.brief.issues[0].impact_inr_per_day = null;
+  const pn = v2Plan(); pn.plan.fixes[0].impact_inr_per_day = null; pn.plan.fixes[1].status = 'something_new';
+  const bad = [];
+  for (const [name, msgs, sel] of [['v2_n_drill', [cfg, dn], '#findings-body table'], ['v2_n_bd', [cfg, bn], '#findings-body table'], ['v2_n_plan', [cfg, pn, brn], '#plan:not([hidden]) li.fix']]) {
+    await v2Show(page, name, msgs, setMsgs, sel);
+    const hy = await hygiene(page);
+    const txt = await page.evaluate(() => `${document.getElementById('findings-body').innerText}\n${document.getElementById('plan').innerText}`);
+    if (hy.length || /NaN|undefined|null|something_new/.test(txt)) bad.push({ name, hygiene: hy, raw: (txt.match(/.{0,30}(NaN|undefined|null|something_new).{0,30}/) || [])[0] });
+  }
+  const nInfo = await v2PlanInfo(page);
+  rec('Y21', !bad.length && /not estimated/.test(nInfo.fixes[0].sub) && /–/.test(nInfo.account ?? ''), { bad, sub0: nInfo.fixes[0].sub, account: nInfo.account }, await f.shot(page, 'Y21', 'nulls'));
+
+  // a11y + contrast on every chip and tag
+  await v2Show(page, 'v2_all_chips', [cfg, v2Plan({ status: { F1: ['done', 'p_1'], F3: ['proposed', 'p_2'] } }), v2Breakdown()], setMsgs, '#plan:not([hidden]) li.fix');
+  const extra = ['partial', 'failed', 'declined', 'expired'];
+  const ap = v2Plan(); ap.plan.fixes.forEach((x, i) => { if (i <= 4) { x.actionable = true; x.status = extra[i] ?? 'open'; } });
+  const chipColours = [];
+  for (const [name, msgs] of [['v2_chips_a', [cfg, v2Plan({ status: { F1: ['done', 'p_1'], F3: ['proposed', 'p_2'] } }), v2Breakdown()]], ['v2_chips_b', [cfg, ap]]]) {
+    await v2Show(page, name, msgs, setMsgs, '#plan:not([hidden]) li.fix');
+    chipColours.push(...await page.evaluate(() => {
+      const parse = (c) => { const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(c); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
+      const lum = ([r, g, bb]) => { const fn = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * fn(r) + 0.7152 * fn(g) + 0.0722 * fn(bb); };
+      const bgOf = (el) => { for (let e = el; e; e = e.parentElement) { const c = parse(getComputedStyle(e).backgroundColor); if (c && c[3] > 0.5) return c; } return [255, 255, 255, 1]; };
+      return [...document.querySelectorAll('#plan .chip, #findings-body .tag')].map((el) => {
+        const [a, b2] = [lum(parse(getComputedStyle(el).color)), lum(bgOf(el))].sort((x, y) => y - x);
+        return { cls: el.className, text: el.textContent, ratio: Math.round(((a + 0.05) / (b2 + 0.05)) * 100) / 100 };
+      });
+    }));
+  }
+  const a11y = await v2PlanInfo(page);
+  const chipKinds = new Set(chipColours.map((c) => c.text));
+  rec('Y23', a11y.heading === 'Fix plan' && a11y.labelled === 'plan-title' && /Fixes for/.test(a11y.listLabel ?? '') && chipColours.every((c) => c.ratio >= 4.5)
+    && ['Done', 'Waiting for yes', 'Can do', 'Advice', 'Partly done', 'Failed', 'Declined', 'Expired', 'Leak', 'Strong'].every((k) => chipKinds.has(k)),
+  { heading: a11y.heading, listLabel: a11y.listLabel, below45: chipColours.filter((c) => c.ratio < 4.5), kinds: [...chipKinds] }, await f.shot(page, 'Y23', 'chips'));
+  const errs = consoleErrors(page);
+  rec('Y22', !errs.length, errs.length ? errs.slice(0, 6) : 'none');
+}, { live: false });
+
+// ---- live (typed path, real Gemini Live, Meta mock checked)
+const V2_LIVE_ERRORS = [];
+const AO_ADV = 'Advantage+ Audience | Static 09';
+const BC_PAST = 'Past Purchasers 365d | Collection 61';
+async function waitPlan(page, ms = 100000) {
+  try {
+    await page.waitForFunction(() => !document.getElementById('plan').hidden && document.querySelectorAll('#plan-list li.fix, #plan-list .f-note').length > 0, null, { timeout: ms, polling: 250 });
+  } catch {
+    await quotaCheck(page);
+    throw new Retryable(`no fix plan after ${ms / 1000}s; feed tail: ${short((await feedItems(page)).slice(-3).map((x) => x.text), 300)}`);
+  }
+  await page.waitForTimeout(1500);
+}
+async function agentSaid(page) {
+  return (await feedItems(page)).filter((x) => /msg-agent/.test(x.cls)).map((x) => x.text).join(' | ');
+}
+async function settle(page, ms = 4000) {
+  await askedYet(page, 30000);
+  await page.waitForTimeout(ms);
+}
+function v2Errs(fl, page) { const e = consoleErrors(page); if (e.length) V2_LIVE_ERRORS.push({ flow: fl, errs: e.slice(0, 4) }); }
+const budgetOf = async (frag) => { const s = await platformSnapshot(); const k = Object.keys(s).find((n) => n.includes(frag)); return k ? s[k].budget : null; };
+
+def('Z01', 'v2 live', '"What broke overnight?" chip → brief (Wedding Season Sale first, ≈ ₹/day) + ranked plan (F1 Can do, advice chips), Catalog Remarketing healthy; nothing changed');
+def('Z02', 'v2 live', 'Typed "Do fix 1" → one proposal for the 3 Video 07 ad sets; the F1 chip turns "Waiting for yes"; nothing changed yet');
+def('Z03', 'v2 live', 'Approve click → DONE; the F1 chip turns "Done"; mock: exactly the 3 ad sets paused, 3 writes');
+def('Z04', 'v2 live', 'Typed request for the budget-move fix → "Move ₹2,400 a day?" with From/To rows (₹11,000 → ₹8,600, ₹8,000 → ₹10,400); its chip waits; nothing moved');
+def('Z05', 'v2 live', 'Typed "yes" → "₹2,400 a day moved on Meta"; chip "Done"; mock Advantage+ ₹8,600, Past Purchasers ₹10,400, 2 writes');
+flow('v2_brief_plan', ['Z01', 'Z02', 'Z03', 'Z04', 'Z05'], async (f) => {
+  const page = await f.open();
+  const chipBtn = page.locator('.try-q', { hasText: 'What broke overnight?' });
+  const hasChip = await chipBtn.count();
+  await chipBtn.click();
+  await waitPlan(page);
+  await settle(page, 2000);
+  const p = await v2PlanInfo(page);
+  const iss = p.groups.find((g) => g.head === 'Issues');
+  const d0 = await platformDiff();
+  rec('Z01', hasChip === 1 && !p.hidden && /Wedding Season Sale/.test(iss?.items[0]?.text ?? '') && /≈ ₹[\d,]+\/day, estimate/.test(iss?.items[0]?.meta ?? '')
+    && chipOf(p, 'F1') === 'Can do' && p.fixes.some((x) => x.chip === 'Advice') && p.briefNotes.some((n) => /Catalog Remarketing/.test(n)) && /^Brief for /.test(p.aside) && !d0.length,
+  { aside: p.aside, firstIssue: iss?.items[0], fixes: p.fixes.map((x) => `${x.id} ${x.chip} ${x.title}`), healthy: p.briefNotes, platformDiff: d0 }, await f.shot(page, 'Z01', 'brief_plan', true));
+  // a proposal the model made by itself after the brief would be replaced by the explicit request below
+  await typeSend(page, 'Do fix 1.');
+  await waitApproval(page, ['PENDING'], 90000).catch(async () => { await quotaCheck(page); throw new Retryable('no proposal for fix 1'); });
+  await page.waitForTimeout(800);
+  const a = await approvalInfo(page);
+  if (!(a.items.length === 3 && a.items.every((i) => /Video 07/.test(i)))) throw new Retryable(`fix 1 proposal is not the 3 Video 07 ad sets: ${short(a.items)}`);
+  await askedYet(page);
+  const p2 = await v2PlanInfo(page);
+  const d1 = await platformDiff();
+  rec('Z02', a.items.length === 3 && chipOf(p2, 'F1') === 'Waiting for yes' && !d1.length, { title: a.title, items: a.items, F1: chipOf(p2, 'F1'), platformDiff: d1 }, await f.shot(page, 'Z02', 'fix1_pending'));
+  const mark = takeMark();
+  await page.click('#approval .btn-approve');
+  const st = await waitApproval(page, TERMINAL, 90000);
+  await page.waitForTimeout(2500);
+  const p3 = await v2PlanInfo(page);
+  const d2 = await platformDiff();
+  rec('Z03', st === 'DONE' && chipOf(p3, 'F1') === 'Done' && isCulpritsPaused(d2) && writesSince(mark).meta === 3, { state: st, F1: chipOf(p3, 'F1'), platformDiff: d2, writes: writesSince(mark) }, await f.shot(page, 'Z03', 'fix1_done'));
+  await settle(page, 3000);
+  await typeSend(page, 'Now do the fix that moves budget from Advantage+ Audience to Past Purchasers.');
+  await waitApproval(page, ['PENDING'], 90000).catch(async () => { await quotaCheck(page); throw new Retryable('no budget-move proposal'); });
+  await page.waitForTimeout(800);
+  const m = await approvalInfo(page);
+  const actions = await page.$$eval('#approval .item-action', (l) => l.map((e) => e.textContent.trim()));
+  const p4 = await v2PlanInfo(page);
+  const moveFix = p4.fixes.find((x) => /Past Purchasers/.test(x.title ?? ''));
+  const d3 = await platformDiff();
+  rec('Z04', m.title === 'Move ₹2,400 a day?' && actions.join() === 'From,To' && m.items.some((i) => /₹11,000 → ₹8,600\/day/.test(i)) && m.items.some((i) => /₹8,000 → ₹10,400\/day/.test(i))
+    && moveFix?.chip === 'Waiting for yes' && d3.length === 3, { title: m.title, actions, items: m.items, fix: moveFix, platformDiff: d3 }, await f.shot(page, 'Z04', 'move_pending'));
+  await askedYet(page);
+  const mark2 = takeMark();
+  await typeSend(page, 'yes');
+  const st2 = await waitApproval(page, TERMINAL, 90000);
+  await page.waitForTimeout(2500);
+  const m2 = await approvalInfo(page);
+  const p5 = await v2PlanInfo(page);
+  const ao = await budgetOf(AO_ADV); const bc = await budgetOf(BC_PAST);
+  rec('Z05', st2 === 'DONE' && m2.title === '₹2,400 a day moved on Meta' && p5.fixes.find((x) => /Past Purchasers/.test(x.title ?? ''))?.chip === 'Done' && ao === 860000 && bc === 1040000 && writesSince(mark2).meta === 2,
+    { state: st2, title: m2.title, ao, bc, writes: writesSince(mark2), heard: m2.heard }, await f.shot(page, 'Z05', 'move_done'));
+  v2Errs('v2_brief_plan', page);
+});
+
+def('Z06', 'v2 live', 'Typed "Move ₹2,400 a day from Advantage+ Audience to Past Purchasers 365d" → move card with From/To; nothing moved');
+def('Z07', 'v2 live', 'Reject click on the move → DENIED, grey; mock budgets unchanged, 0 writes');
+flow('v2_move_reject', ['Z06', 'Z07'], async (f) => {
+  const page = await f.open();
+  await typeSend(page, 'Move ₹2,400 a day from the Advantage+ Audience ad set to Past Purchasers 365d.');
+  await waitApproval(page, ['PENDING'], 90000).catch(async () => { await quotaCheck(page); throw new Retryable('no budget-move proposal'); });
+  await page.waitForTimeout(800);
+  const m = await approvalInfo(page);
+  const actions = await page.$$eval('#approval .item-action', (l) => l.map((e) => e.textContent.trim()));
+  rec('Z06', m.title === 'Move ₹2,400 a day?' && actions.join() === 'From,To' && !(await platformDiff()).length, { title: m.title, actions, items: m.items }, await f.shot(page, 'Z06', 'move_pending'));
+  const mark = takeMark();
+  await page.click('#approval .btn-reject');
+  const st = await waitApproval(page, TERMINAL, 60000);
+  await page.waitForTimeout(2500);
+  const m2 = await approvalInfo(page);
+  const diff = await platformDiff();
+  rec('Z07', st === 'DENIED' && borderFamily(m2) === 'grey' && !diff.length && writesSince(mark).meta === 0, { state: st, colour: borderFamily(m2), platformDiff: diff, writes: writesSince(mark) }, await f.shot(page, 'Z07', 'move_rejected'));
+  v2Errs('v2_move_reject', page);
+});
+
+def('Z08', 'v2 live', 'Typed placement breakdown of Winter Body Care → table with a Leak tag on Audience Network and share bars; no proposal, nothing changed');
+flow('v2_breakdown_live', ['Z08'], async (f) => {
+  const page = await f.open();
+  await typeSend(page, 'Break down Winter Body Care by placement for the last 14 days.');
+  await page.waitForSelector('#findings-body .tag-leak', { timeout: 90000 }).catch(async () => { await quotaCheck(page); throw new Retryable('no breakdown with a leak'); });
+  await settle(page, 2000);
+  const b = await v2Table(page);
+  const a = await approvalInfo(page);
+  const an = b.rows.find((r) => r.tag === 'Leak');
+  const widths = b.rows.map((r) => parseFloat(r.bar ?? '0'));
+  rec('Z08', /^Audience Network/.test(an?.cells[0].text ?? '') && /by placement/.test(b.title ?? '') && Math.abs(widths.reduce((x, y) => x + y, 0) - 100) < 1.5 && a.state === 'NONE' && !(await platformDiff()).length,
+    { title: b.title, rows: b.rows.map((r) => `${r.cells[0].text} ${r.bar}`), approval: a.state, said: short(await agentSaid(page), 200) }, await f.shot(page, 'Z08', 'breakdown'));
+  v2Errs('v2_breakdown_live', page);
+});
+
+def('Z09', 'v2 live', 'Typed "which ad was worst yesterday" → ad-level drill-down with a Freq column and Video 07 rows; nothing changed');
+flow('v2_drill_live', ['Z09'], async (f) => {
+  const page = await f.open();
+  await typeSend(page, 'Which ad was the worst in the Wedding Season Sale yesterday? Show me the ads.');
+  await page.waitForFunction(() => [...document.querySelectorAll('#findings-body thead th')].some((t) => t.textContent.trim() === 'Freq'), null, { timeout: 90000 })
+    .catch(async () => { await quotaCheck(page); throw new Retryable('no ad-level drill-down'); });
+  await settle(page, 2000);
+  const d = await v2Table(page);
+  rec('Z09', d.rows.some((r) => /^Video 07/.test(r.cells[0].text)) && d.rows.every((r) => /^(\d+\.\d\d|–)$/.test(r.cells[4]?.text ?? '')) && !(await platformDiff()).length,
+    { title: d.title, rows: d.rows.slice(0, 6).map((r) => r.cells.map((c) => c.text).join(' | ')), said: short(await agentSaid(page), 200) }, await f.shot(page, 'Z09', 'drill_ad'));
+  v2Errs('v2_drill_live', page);
+});
+
+def('Z10', 'v2 live', 'Typed "What should I fix in Catalog Remarketing?" → plan card "Catalog Remarketing: nothing to fix."; no proposal; nothing changed');
+def('Z11', 'v2 live', 'After a plan, typed "Do fix 2" (advice) → no proposal, chip stays Advice, AdPilot points to Ads Manager; nothing changed');
+flow('v2_healthy_advice', ['Z10', 'Z11'], async (f) => {
+  const page = await f.open();
+  await typeSend(page, 'What should I fix in Catalog Remarketing?');
+  await page.waitForFunction(() => /Catalog Remarketing: nothing to fix\./.test(document.getElementById('plan-list').textContent), null, { timeout: 90000 })
+    .catch(async () => { await quotaCheck(page); throw new Retryable('no healthy plan for Catalog Remarketing'); });
+  await settle(page, 2000);
+  const a = await approvalInfo(page);
+  rec('Z10', a.state === 'NONE' && !(await platformDiff()).length, { approval: a.state, said: short(await agentSaid(page), 240) }, await f.shot(page, 'Z10', 'healthy'));
+  await typeSend(page, 'What should I fix first across the account?');
+  await page.waitForFunction(() => document.querySelectorAll('#plan-list li.fix').length >= 2, null, { timeout: 90000 })
+    .catch(async () => { await quotaCheck(page); throw new Retryable('no account plan'); });
+  await settle(page, 2000);
+  const before = await v2PlanInfo(page);
+  const f2 = before.fixes.find((x) => x.id === 'F2');
+  await typeSend(page, 'Do fix 2.');
+  await page.waitForTimeout(8000);
+  await settle(page, 3000);
+  const after = await v2PlanInfo(page);
+  const a2 = await approvalInfo(page);
+  const said = await agentSaid(page);
+  rec('Z11', f2?.chip === 'Advice' && chipOf(after, 'F2') === 'Advice' && a2.state === 'NONE' && /Ads Manager/i.test(said) && !(await platformDiff()).length,
+    { f2: f2?.title, chipAfter: chipOf(after, 'F2'), approval: a2.state, said: short(said.slice(-300), 300) }, await f.shot(page, 'Z11', 'advice'));
+  v2Errs('v2_healthy_advice', page);
+});
+
+def('Z12', 'v2 live', 'Mobile 390 px: the live brief and plan fit without horizontal scroll');
+def('Z13', 'v2 live', 'No console errors or failed requests in any v2 live flow');
+flow('v2_mobile_live', ['Z12'], async (f) => {
+  const page = await f.open({ vp: { width: 390, height: 844 } });
+  await page.locator('.try-q', { hasText: 'What broke overnight?' }).click();
+  await waitPlan(page);
+  await settle(page, 2000);
+  const o = await overflowInfo(page);
+  rec('Z12', o.sw <= 390 && !(await platformDiff()).length, o, await f.shot(page, 'Z12', 'mobile_brief', true));
+  v2Errs('v2_mobile_live', page);
+});
+const V2_LIVE_FLOWS = ['v2_brief_plan', 'v2_move_reject', 'v2_breakdown_live', 'v2_drill_live', 'v2_healthy_advice', 'v2_mobile_live'];
+
 // ---------------------------------------------------------------------------- global checks (computed at the end)
 def('G01', 'Global', 'No console errors / failed requests in any live UI scenario (connection-fault scenarios excluded)');
 def('G02', 'Global', 'No NaN/undefined/internal ids/raw enums visible at the end of any live scenario');
@@ -1845,6 +2233,10 @@ async function main() {
   try {
     await startStack();
     for (const fl of chosen) await runFlow(fl);
+    const ranV2Live = chosen.filter((fl) => V2_LIVE_FLOWS.includes(fl.name));
+    if (ranV2Live.length && (!only || only.includes('Z13') || ranV2Live.length === V2_LIVE_FLOWS.length)) {
+      rec('Z13', !V2_LIVE_ERRORS.length, V2_LIVE_ERRORS.length ? V2_LIVE_ERRORS : `none in ${ranV2Live.length} flow(s)`);
+    }
     if (!only || only.includes('global')) {
       rec('G01', !globalErrors.length, globalErrors.length ? globalErrors : 'none');
       rec('G02', !globalHygiene.length, globalHygiene.length ? globalHygiene : 'none');

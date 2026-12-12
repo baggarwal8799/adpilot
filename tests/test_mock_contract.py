@@ -1,5 +1,5 @@
-"""Contract tests: the mocks' raw HTTP behaviour matches docs/api-shapes.md (paths, auth placement, encodings, key
-names, string-typed numbers, camelCase, error envelopes). These talk HTTP directly, not through the clients."""
+"""Contract tests: the Meta mock's raw HTTP behaviour matches docs/api-shapes.md (paths, auth placement, encodings,
+key names, string-typed numbers, error envelopes). These talk HTTP directly, not through the client."""
 from __future__ import annotations
 
 import json
@@ -13,20 +13,12 @@ from fastapi import FastAPI
 
 from tests.platform_helpers import (
     AD_ACCOUNT,
-    CLIENT_SECRET,
-    CUSTOMER_ID,
-    MANAGER_ID,
     META_TOKEN,
-    REFRESH_TOKEN,
     add_faults,
-    google_app,
     meta_app,
 )
 
-pytestmark = pytest.mark.asyncio
-
 GRAPH_ERROR_KEYS = {"message", "type", "code", "fbtrace_id"}
-FAILURE_TYPE = "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure"
 ADSET_FORM = {"name": "A", "daily_budget": "1600000", "billing_event": "IMPRESSIONS", "optimization_goal": "REACH",
               "bid_strategy": "LOWEST_COST_WITHOUT_CAP", "status": "ACTIVE",
               "targeting": json.dumps({"geo_locations": {"countries": ["IN"]}})}
@@ -199,194 +191,3 @@ async def test_meta_fault_admin(graph: tuple[FastAPI, httpx.AsyncClient]) -> Non
         await make_campaign_and_adset(c)
         assert (await admin.post("/__mock__/reset")).json() == {"ok": True}
         assert (await admin.get("/__mock__/state")).json()["adsets"] == {}
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Google Ads mock
-# ---------------------------------------------------------------------------------------------------------------
-
-@pytest.fixture
-async def gads() -> AsyncIterator[tuple[FastAPI, httpx.AsyncClient, dict[str, str]]]:
-    app = google_app()
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://googleads.test") as c:
-        token = (await c.post("/token", data={"grant_type": "refresh_token", "client_id": "mock-client-id",
-                                               "client_secret": CLIENT_SECRET, "refresh_token": REFRESH_TOKEN}))
-        yield app, c, {"Authorization": f"Bearer {token.json()['access_token']}"}
-
-
-async def gads_fixture_objects(c: httpx.AsyncClient, auth: dict[str, str]) -> tuple[str, list[str]]:
-    base = f"/v26/customers/{CUSTOMER_ID}"
-    budget = (await c.post(f"{base}/campaignBudgets:mutate", headers=auth, json={"operations": [{"create": {
-        "name": "B", "amountMicros": "6000000000", "deliveryMethod": "STANDARD", "explicitlyShared": False}}]}))
-    campaign = await c.post(f"{base}/campaigns:mutate", headers=auth, json={"operations": [{"create": {
-        "name": "C", "status": "ENABLED", "advertisingChannelType": "SEARCH", "manualCpc": {},
-        "campaignBudget": budget.json()["results"][0]["resourceName"]}}]})
-    campaign_rn = campaign.json()["results"][0]["resourceName"]
-    groups = await c.post(f"{base}/adGroups:mutate", headers=auth, json={"operations": [
-        {"create": {"name": f"G{i}", "campaign": campaign_rn, "status": "ENABLED"}} for i in range(2)]})
-    return campaign_rn, [r["resourceName"] for r in groups.json()["results"]]
-
-
-def failure_errors(body: dict[str, Any], http: int, status: str) -> list[dict[str, Any]]:
-    assert set(body) == {"error"}
-    err = body["error"]
-    assert (err["code"], err["status"]) == (http, status) and isinstance(err["message"], str)
-    (failure,) = err["details"]
-    assert failure["@type"] == FAILURE_TYPE and failure["requestId"]
-    return failure["errors"]
-
-
-async def test_gads_token_endpoint_shapes(gads: tuple[FastAPI, httpx.AsyncClient, dict[str, str]]) -> None:
-    _, c, _auth = gads
-    ok = await c.post("/token", data={"grant_type": "refresh_token", "client_id": "mock-client-id",
-                                      "client_secret": CLIENT_SECRET, "refresh_token": REFRESH_TOKEN})
-    assert set(ok.json()) == {"access_token", "expires_in", "scope", "token_type"}
-    assert (ok.json()["expires_in"], ok.json()["scope"], ok.json()["token_type"]) == (
-        3599, "https://www.googleapis.com/auth/adwords", "Bearer")
-    bad = await c.post("/token", data={"grant_type": "refresh_token", "client_id": "mock-client-id",
-                                       "client_secret": CLIENT_SECRET, "refresh_token": "1//x"})
-    assert (bad.status_code, bad.json()) == (400, {"error": "invalid_grant", "error_description": "Bad Request"})
-    grant = await c.post("/token", data={"grant_type": "password"})
-    assert grant.json()["error"] == "unsupported_grant_type"
-
-
-async def test_gads_search_rows_are_camel_case_with_string_ids(
-        gads: tuple[FastAPI, httpx.AsyncClient, dict[str, str]]) -> None:
-    _, c, auth = gads
-    campaign_rn, _ = await gads_fixture_objects(c, auth)
-    response = await c.post(f"/v26/customers/{CUSTOMER_ID}/googleAds:search", headers=auth, json={
-        "query": "SELECT ad_group.id, ad_group.name, ad_group.status, campaign.id, campaign_budget.amount_micros "
-                 "FROM ad_group WHERE ad_group.status != 'REMOVED'"})
-    body = response.json()
-    assert set(body) == {"results", "fieldMask"}  # no nextPageToken on the last page
-    assert body["fieldMask"] == "adGroup.id,adGroup.name,adGroup.status,campaign.id,campaignBudget.amountMicros"
-    row = body["results"][0]
-    assert set(row) == {"adGroup", "campaign", "campaignBudget"}
-    assert set(row["adGroup"]) == {"resourceName", "id", "name", "status"}
-    assert row["adGroup"]["resourceName"] == f"customers/{CUSTOMER_ID}/adGroups/{row['adGroup']['id']}"
-    assert isinstance(row["adGroup"]["id"], str) and row["adGroup"]["status"] == "ENABLED"
-    assert row["campaign"]["resourceName"] == campaign_rn
-    assert row["campaignBudget"]["amountMicros"] == "6000000000"  # int64 as a string
-
-
-async def test_gads_search_stream_is_an_array_of_batches(
-        gads: tuple[FastAPI, httpx.AsyncClient, dict[str, str]]) -> None:
-    _, c, auth = gads
-    await gads_fixture_objects(c, auth)
-    response = await c.post(f"/v26/customers/{CUSTOMER_ID}/googleAds:searchStream", headers=auth,
-                            json={"query": "SELECT ad_group.id FROM ad_group"})
-    batches = response.json()
-    assert isinstance(batches, list) and len(batches) == 1
-    assert set(batches[0]) == {"results", "fieldMask", "requestId"} and len(batches[0]["results"]) == 2
-
-
-async def test_gads_page_token_paging() -> None:
-    app = google_app(page_size=1)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://googleads.test") as c:
-        token = (await c.post("/token", data={"grant_type": "refresh_token", "client_id": "mock-client-id",
-                                               "client_secret": CLIENT_SECRET, "refresh_token": REFRESH_TOKEN}))
-        auth = {"Authorization": f"Bearer {token.json()['access_token']}"}
-        await gads_fixture_objects(c, auth)
-        url, query = f"/v26/customers/{CUSTOMER_ID}/googleAds:search", "SELECT ad_group.id FROM ad_group"
-        first = (await c.post(url, headers=auth, json={"query": query})).json()
-        assert len(first["results"]) == 1 and first["nextPageToken"]
-        second = (await c.post(url, headers=auth, json={"query": query, "pageToken": first["nextPageToken"]})).json()
-        assert len(second["results"]) == 1 and "nextPageToken" not in second
-        other = await c.post(url, headers=auth, json={"query": "SELECT ad_group.name FROM ad_group",
-                                                      "pageToken": first["nextPageToken"]})
-        errors = failure_errors(other.json(), 400, "INVALID_ARGUMENT")
-        assert errors[0]["errorCode"] == {"requestError": "INVALID_PAGE_TOKEN"}
-
-
-async def test_gads_auth_errors(gads: tuple[FastAPI, httpx.AsyncClient, dict[str, str]]) -> None:
-    _, c, auth = gads
-    query = {"query": "SELECT customer.id FROM customer"}
-    url = f"/v26/customers/{CUSTOMER_ID}/googleAds:search"
-    unauthenticated = (await c.post(url, json=query)).json()["error"]
-    assert (unauthenticated["code"], unauthenticated["status"]) == (401, "UNAUTHENTICATED")
-    assert unauthenticated["details"][0]["@type"] == "type.googleapis.com/google.rpc.DebugInfo"
-    wrong_customer = await c.post("/v26/customers/1111111111/googleAds:search", headers=auth, json=query)
-    errors = failure_errors(wrong_customer.json(), 403, "PERMISSION_DENIED")
-    assert errors[0]["errorCode"] == {"authorizationError": "USER_PERMISSION_DENIED"}
-    for login, expected in (("5555555555", 403), (MANAGER_ID, 200), (CUSTOMER_ID, 200)):
-        response = await c.post(url, headers={**auth, "login-customer-id": login, "developer-token": "ignored"},
-                                json=query)
-        assert response.status_code == expected
-
-
-async def test_gads_query_errors(gads: tuple[FastAPI, httpx.AsyncClient, dict[str, str]]) -> None:
-    _, c, auth = gads
-    url = f"/v26/customers/{CUSTOMER_ID}/googleAds:search"
-    unknown = await c.post(url, headers=auth, json={"query": "SELECT ad_group.colour FROM ad_group"})
-    assert failure_errors(unknown.json(), 400, "INVALID_ARGUMENT")[0]["errorCode"] == {
-        "queryError": "UNRECOGNIZED_FIELD"}
-    garbage = await c.post(url, headers=auth, json={"query": "DROP TABLE campaign"})
-    assert failure_errors(garbage.json(), 400, "INVALID_ARGUMENT")[0]["errorCode"] == {
-        "queryError": "UNEXPECTED_INPUT"}
-
-
-async def test_gads_mutate_shapes(gads: tuple[FastAPI, httpx.AsyncClient, dict[str, str]]) -> None:
-    app, c, auth = gads
-    _, groups = await gads_fixture_objects(c, auth)
-    url = f"/v26/customers/{CUSTOMER_ID}/adGroups:mutate"
-
-    def update(rn: str, status: str = "PAUSED") -> dict[str, Any]:
-        return {"update": {"resourceName": rn, "status": status}, "updateMask": "status"}
-
-    plain = (await c.post(url, headers=auth, json={"operations": [update(groups[0])]})).json()
-    assert plain == {"results": [{"resourceName": groups[0]}]}
-    full = (await c.post(url, headers=auth, json={"operations": [update(groups[0], "ENABLED")],
-                                                  "responseContentType": "MUTABLE_RESOURCE"})).json()
-    assert full["results"][0]["adGroup"]["status"] == "ENABLED" and full["results"][0]["adGroup"]["id"].isdigit()
-
-    validate = await c.post(url, headers=auth, json={"operations": [update(groups[0])], "validateOnly": True})
-    assert validate.json() == {}
-    assert app.state.store.data["ad_groups"][groups[0].rsplit("/", 1)[1]]["status"] == "ENABLED"  # not applied
-
-    missing = f"customers/{CUSTOMER_ID}/adGroups/42"
-    atomic = await c.post(url, headers=auth, json={"operations": [update(groups[0]), update(missing)]})
-    errors = failure_errors(atomic.json(), 400, "INVALID_ARGUMENT")
-    assert errors[0]["errorCode"] == {"mutateError": "RESOURCE_NOT_FOUND"}
-    assert errors[0]["location"]["fieldPathElements"][0] == {"fieldName": "operations", "index": 1}
-    assert app.state.store.data["ad_groups"][groups[0].rsplit("/", 1)[1]]["status"] == "ENABLED"  # all or nothing
-
-    partial = (await c.post(url, headers=auth, json={"operations": [update(missing), update(groups[1])],
-                                                     "partialFailure": True})).json()
-    assert partial["results"] == [{}, {"resourceName": groups[1]}]
-    pfe = partial["partialFailureError"]
-    assert pfe["code"] == 3 and "operations[0]" in pfe["message"]
-    assert pfe["details"][0]["@type"] == FAILURE_TYPE
-    assert app.state.store.data["ad_groups"][groups[1].rsplit("/", 1)[1]]["status"] == "PAUSED"
-
-    not_an_object = await c.post(url, headers=auth, json={"operations": [{"create": ["G"]}]})
-    assert failure_errors(not_an_object.json(), 400, "INVALID_ARGUMENT")[0]["errorCode"] == {"requestError": "UNKNOWN"}
-
-    no_mask = await c.post(url, headers=auth, json={"operations": [{"update": {"resourceName": groups[0],
-                                                                               "status": "PAUSED"}}]})
-    assert failure_errors(no_mask.json(), 400, "INVALID_ARGUMENT")[0]["errorCode"] == {
-        "fieldMaskError": "FIELD_MASK_MISSING"}
-
-
-async def test_gads_partial_failure_fault_with_partial_failure_on(
-        gads: tuple[FastAPI, httpx.AsyncClient, dict[str, str]]) -> None:
-    app, c, auth = gads
-    _, groups = await gads_fixture_objects(c, auth)
-    await add_faults(app, {"match": {"path_regex": "adGroups:mutate$"}, "response": "partial_failure", "op_index": 1})
-    ops = [{"update": {"resourceName": rn, "status": "PAUSED"}, "updateMask": "status"} for rn in groups]
-    body = (await c.post(f"/v26/customers/{CUSTOMER_ID}/adGroups:mutate", headers=auth,
-                         json={"operations": ops, "partialFailure": True})).json()
-    assert body["results"] == [{"resourceName": groups[0]}, {}]
-    assert body["partialFailureError"]["details"][0]["errors"][0]["location"]["fieldPathElements"][0] == {
-        "fieldName": "operations", "index": 1}
-
-
-async def test_gads_error_presets_shape(gads: tuple[FastAPI, httpx.AsyncClient, dict[str, str]]) -> None:
-    app, c, auth = gads
-    url = f"/v26/customers/{CUSTOMER_ID}/googleAds:search"
-    expected = {"permission_denied": (403, "PERMISSION_DENIED"), "quota": (429, "RESOURCE_EXHAUSTED"),
-                "internal": (500, "INTERNAL"), "unavailable": (503, "UNAVAILABLE")}
-    for preset, (http, status) in expected.items():
-        await add_faults(app, {"response": preset})
-        response = await c.post(url, headers=auth, json={"query": "SELECT customer.id FROM customer"})
-        assert response.status_code == http and response.headers["request-id"]
-        assert failure_errors(response.json(), http, status)[0]["errorCode"]

@@ -4,6 +4,8 @@ No lifespan runs here (TestClient is not entered), so a refused socket must be t
 platform or Gemini code is touched.
 """
 import json
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -53,6 +55,7 @@ def test_reconnect_with_the_same_tab_id_carries_on_the_gemini_conversation(monke
     """A dropped browser socket that comes back with the same tab id resumes the same Gemini session (its handle);
     another tab id, a bad id or an old handle starts fresh."""
     import asyncio
+
     from adpilot.audit import AuditLog
     from adpilot.config import Settings
 
@@ -98,7 +101,7 @@ def test_reconnect_with_the_same_tab_id_carries_on_the_gemini_conversation(monke
             for _ in range(50):
                 if len(started_with) == FakeSession.n:
                     break
-                import time; time.sleep(0.02)
+                time.sleep(0.02)
 
     visit(f"?sid={sid}")
     visit(f"?sid={sid}")                     # same tab: carries on s1's conversation
@@ -113,6 +116,7 @@ def test_reconnect_with_the_same_tab_id_carries_on_the_gemini_conversation(monke
 @pytest.mark.parametrize("on", [True, False])
 def test_closing_the_page_puts_back_its_changes_only_in_demo_reset_mode(monkeypatch, tmp_path, on):
     import asyncio
+
     from adpilot.audit import AuditLog
     from adpilot.config import Settings
     from adpilot.gate import ItemSpec
@@ -156,6 +160,6 @@ def test_closing_the_page_puts_back_its_changes_only_in_demo_reset_mode(monkeypa
         for _ in range(100):
             if meta.objects["1"].status == "PAUSED":
                 break
-            import time; time.sleep(0.02)
+            time.sleep(0.02)
         assert meta.objects["1"].status == "PAUSED"
     assert meta.objects["1"].status == ("ACTIVE" if on else "PAUSED")

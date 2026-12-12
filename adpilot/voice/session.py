@@ -13,21 +13,24 @@ We talk to the Live API directly (google-genai) and run the tools ourselves, so 
 from __future__ import annotations
 
 import asyncio
-import json
 import contextlib
+import json
 import logging
 import math
 import time
 import uuid
 from array import array
+from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Protocol
 
 from google import genai
 from google.genai import types
 
 from ..config import IST, Settings
+from ..language import LANG_NAMES
 from ..metrics import Cycle, usage_from_metadata
+from ..tools import confirm_line
 from .prompt import SYSTEM_PROMPT, TRANSCRIPTION_VOCABULARY
 
 log = logging.getLogger(__name__)
@@ -102,6 +105,7 @@ class VoiceSession:
         self.s = settings
         self.tools = tools
         self.gate = gate
+        self._switched_language = False  # the latest buyer message changed the language (see _typed_note)
         if hasattr(gate, "require_question_for_text"):
             gate.require_question_for_text = True  # typed "yes" also waits for AdPilot to start asking
             gate.flush_pending_reply = self._flush_reply  # a late "yes" still in the transcript buffer
@@ -121,6 +125,7 @@ class VoiceSession:
         self._resend_buf = ""
         self._user_started: float | None = None
         self._agent_buf: list[str] = []
+        self._agent_said = ""  # AdPilot's last finished sentence(s): its echo must not set the buyer's language
         # When the browser finishes playing the agent audio sent so far. Mirrors web/player.js: each chunk is queued
         # after the previous one, or plays at once after a gap. 24 kHz PCM16 = 48,000 bytes per second.
         self._play_end = 0.0
@@ -338,7 +343,7 @@ class VoiceSession:
                 break
             echo_possible = lv is not None and lv <= self._play_end + ECHO_MARGIN_S
             limit = min(6.0, max(2.5, self._play_end + 1.2 - start)) if echo_possible else 2.5
-            if i >= int(round(limit * 10)):
+            if i >= round(limit * 10):
                 if lv is not None and self.clock() - lv < SpeechTimer.GAP_S:
                     if self._user_buf:
                         await self._finalize_user()  # judge what was heard: a "but not" withdraws the yes ...
@@ -370,8 +375,41 @@ class VoiceSession:
             return
         await self._finalize_user()
 
+    def _note_language(self, text: str, source: str) -> None:
+        """Tell the tools the language of this buyer message, so confirmation questions are built in it. A spoken
+        utterance that mostly repeats AdPilot's own words is its echo through the speakers, not the buyer."""
+        note = getattr(self.tools, "note_buyer_text", None)
+        self._switched_language = False
+        if note is None:
+            return
+        if source == "voice":
+            words = text.lower().split()
+            said = set(f"{self._agent_said} {''.join(self._agent_buf)}".lower().split())
+            if len(words) >= 3 and sum(w in said for w in words) / len(words) >= 0.7:
+                return
+        before = getattr(self.tools, "buyer_language", None)
+        note(text)
+        self._switched_language = before is not None and getattr(self.tools, "buyer_language", before) != before
+
+    def _language_name(self) -> str:
+        return LANG_NAMES.get(getattr(self.tools, "buyer_language", "en"), "English")
+
+    def _typed_note(self) -> str:
+        """Appended to a typed message: the buyer's language and whether a proposal waits for a yes or no (QA live
+        run, 12 Dec: replies drifted to the wrong language, and yes/no was asked with nothing waiting)."""
+        p = self.gate.current()
+        pending = p is not None and p.state == "PENDING"
+        waiting = "a proposal is waiting for yes or no" if pending else "no proposal is waiting"
+        if pending and self._switched_language:
+            # The question was asked in the old language (QA rerun, 12 Dec, Q11): give it in the new one, built now
+            # from the proposal, so a re-ask matches the buyer. Text only: nothing is added to a spoken turn.
+            ask = confirm_line(p, getattr(self.tools, "buyer_language", "en"), self.s)
+            waiting += f'; if you ask again, say exactly: "{ask}"'
+        return f"\n[buyer language: {self._language_name()}; {waiting}]"
+
     async def _on_user_utterance(self, text: str, *, source: str, started_at: float | None,
                                  verified_start: bool = True) -> None:
+        self._note_language(text, source)
         now = self.clock()
         if source == "voice" and self.vad.last_voiced is not None and now - self.vad.last_voiced < 15:
             now = self.vad.last_voiced  # the user stopped speaking here, before the transcript was final
@@ -388,7 +426,7 @@ class VoiceSession:
         waiting = p is not None and p.state in ("PENDING", "APPROVED", "EXECUTING")
         if self.cycle is not None and self.cycle.outcome == "open" and not waiting and \
                 self.cycle.marks.get("proposal_created") is not None:
-            await self._close_cycle((p.state.lower() if p else "closed"))  # expired / superseded / denied earlier
+            await self._close_cycle(p.state.lower() if p else "closed")  # expired / superseded / denied earlier
         if self.cycle is not None and self.cycle.outcome == "open" and self.cycle.marks.get("proposal_created") is None \
                 and self.cycle.marks.get("diagnosis_done") is None:
             # Nothing happened yet (small talk, a clarifying question): time the cycle from this latest question.
@@ -404,6 +442,7 @@ class VoiceSession:
             return
         text = "".join(self._agent_buf).strip()
         self._agent_buf = []
+        self._agent_said = text
         # The browser keeps playing after we have received the whole turn: remember until when, so the speakers'
         # echo of the last words can still be recognised. An interrupted sentence is no echo candidate.
         self.gate.note_agent_speech(text, plays_until=None if interrupted else max(self.clock(), self._play_end))
@@ -450,7 +489,8 @@ class VoiceSession:
             with contextlib.suppress(Exception):
                 await self.live.send_client_content(
                     turns=types.Content(role="user", parts=[types.Part(text=(
-                        "(The tool results above are ready. Answer me now from them, in the language I last spoke, following your rules.)"))]),
+                        f"(The tool results above are ready. Answer me now from them, in {self._language_name()}, "
+                        "following your rules.)"))]),
                     turn_complete=True)
 
     # hooks the tools call
@@ -468,6 +508,18 @@ class VoiceSession:
 
     async def on_performance(self, perf: dict) -> None:
         await self.send_json({"type": "performance", "performance": perf})
+
+    async def on_drilldown(self, table: dict) -> None:
+        await self.send_json({"type": "drilldown", "drilldown": table})
+
+    async def on_breakdown(self, table: dict) -> None:
+        await self.send_json({"type": "breakdown", "breakdown": table})
+
+    async def on_brief(self, brief: dict) -> None:
+        await self.send_json({"type": "brief", "brief": brief})
+
+    async def on_plan(self, plan: dict) -> None:
+        await self.send_json({"type": "plan", "plan": plan})
 
     async def on_executed(self, proposal: dict, acked_at: float | None, verified_at: float | None) -> None:
         if self.cycle:
@@ -532,7 +584,7 @@ class VoiceSession:
                 # An explicit typed yes: the server carries it out at once (no model round trip can lose it).
                 self._spawn(self._run_approved(p.id, f'typed "{text}"'))
                 return
-            await self._send_text_turn(text)
+            await self._send_text_turn(text + self._typed_note())
         elif kind == "approve":
             from ..gate import GateError
             try:
@@ -584,8 +636,8 @@ class VoiceSession:
         else:
             outcome = f"nothing was changed: {r.get('error') or r.get('state')}"
         note = (f"(The buyer {how} for proposal {proposal_id}. The server already ran it: {outcome}. Do not call "
-                "execute_approved_action for it again. Tell the buyer the result in one short sentence, in their "
-                "language, including any item that was skipped or failed and why.)")
+                "execute_approved_action for it again. Tell the buyer the result in one short sentence, in "
+                f"{self._language_name()}, including any item that was skipped or failed and why.)")
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self.connected.wait(), timeout=10)  # a reconnect may be under way
         if self.live is None:

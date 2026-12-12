@@ -36,9 +36,18 @@ const TOOL_LABELS = {
   propose_action: ['Proposing change…', 'Proposal ready for your answer'],
   execute_approved_action: [() => `Changing ${platformsOf(state.proposal)}…`, () => `Changed ${platformsOf(state.proposal)}`],
   propose_undo: ['Preparing undo…', 'Undo ready for your answer'],
+  drill_down: ['Drilling down…', 'Drill-down ready'],
+  get_breakdown: ['Splitting the spend…', 'Breakdown ready'],
+  find_creative_fatigue: ['Checking for tired creatives…', 'Checked creatives'],
+  find_budget_winners: ['Looking for budget-held winners…', 'Checked budgets'],
+  morning_brief: ['Preparing the brief…', 'Brief ready'],
+  fix_plan: ['Ranking fixes…', 'Fix plan ready'],
+  propose_budget_shift: ['Proposing budget move…', 'Proposal ready for your answer'],
+  propose_fix: ['Proposing the fix…', 'Proposal ready for your answer'],
+  recent_changes: ['Reading the action log…', 'Read the action log'],
 };
 
-const PLATFORM_NAMES = { meta: 'Meta', google_ads: 'Google Ads' };
+const PLATFORM_NAMES = { meta: 'Meta' };
 
 const STAMPS = {
   PENDING: ['clock', 'Waiting for you'],
@@ -118,7 +127,7 @@ function fmtUsd(v) {
 }
 
 /**
- * A display name for an ad set or ad group: drops a leading campaign prefix ("WS | ") and joins the rest
+ * A display name for an ad set: drops a leading campaign prefix ("WS | ") and joins the rest
  * with middle dots. "WS | Women 25-44 | Metros | Video 07" → "Women 25-44 · Metros · Video 07".
  * The full name goes in a title tooltip wherever this is used.
  */
@@ -220,6 +229,9 @@ const state = {
   answerSentAt: 0, // ms when a click or typed text last went out while a proposal was open
   audit: new Map(),
   reports: [], // { report, partial, at }
+  plan: null, // the latest fix plan, { scope, fixes }
+  findings: null, // the latest diagnosis, so the approval card can quote its loss figure instead of a new one
+  planKey: '', // its scope and fix ids: a different key is a new plan
 };
 
 const player = new PcmPlayer({ onSpeakingChange: () => { updateVoiceText(); startMeter(); } });
@@ -396,7 +408,17 @@ const handlers = {
   tool_cancelled: () => stopPendingTools('Cancelled'),
   findings: (m) => renderFindings(m.findings),
   performance: (m) => renderPerformance(m.performance),
-  proposal: (m) => { setProposal(m.proposal); refreshAuditSoon(); },
+  drilldown: (m) => renderDrilldown(m.drilldown),
+  breakdown: (m) => renderBreakdown(m.breakdown),
+  brief: (m) => renderBrief(m.brief),
+  plan: (m) => {
+    // The plan links a fix to its proposal just after the card first drew: redraw it to quote the fix's figure.
+    const linked = () => Boolean(state.proposal?.id && state.plan?.fixes?.some((x) => x.proposal_id === state.proposal.id));
+    const before = linked();
+    renderPlan(m.plan);
+    if (!before && linked() && state.proposal?.state === 'PENDING') renderApproval();
+  },
+  proposal: (m) => { setProposal(m.proposal); syncPlanChips(m.proposal); refreshAuditSoon(); },
   approval: onApproval,
   metrics: (m) => addReport(m.report, Boolean(m.partial)),
   audit: (m) => addAudit([m.record]),
@@ -426,8 +448,6 @@ function applyConfig(c) {
   $('chip-model').textContent = cfg.model || '–';
   $('chip-meta').textContent = prettyMode(cfg.meta_mode);
   $('chip-meta').title = cfg.meta_mode ? String(cfg.meta_mode) : '';
-  $('chip-gads').textContent = prettyMode(cfg.google_ads_mode);
-  $('chip-gads').title = cfg.google_ads_mode ? String(cfg.google_ads_mode) : '';
   $('chip-data').textContent = prettyMode(cfg.data_backend);
   $('chip-data').title = cfg.audit_backend ? `Audit log: ${prettyMode(cfg.audit_backend)}` : '';
   $('chip-asof').textContent = fmtDay(cfg.as_of) || '–';
@@ -670,7 +690,7 @@ function rupees(obj, base) {
 
 function normaliseRow(r) {
   return {
-    name: String(pick(r, 'name', 'ad_set_name', 'adset_name', 'ad_group_name', 'id') ?? 'Unnamed'),
+    name: String(pick(r, 'name', 'ad_set_name', 'adset_name', 'id') ?? 'Unnamed'),
     platform: pick(r, 'platform'),
     spend: rupees(r, 'spend'),
     roas: num(pick(r, 'roas', 'roas_target')),
@@ -689,6 +709,7 @@ function byShortfallDesc(a, b) {
 }
 
 function renderFindings(f) {
+  state.findings = f && typeof f === 'object' ? f : null;
   const body = $('findings-body');
   const card = $('findings');
   body.replaceChildren();
@@ -712,7 +733,7 @@ function renderFindings(f) {
   let change = num(pick(f, 'change_pct', 'roas_change_pct'));
   if (change === undefined && roasNow !== undefined && roasBase) change = (roasNow / roasBase - 1) * 100;
 
-  const rawRows = pick(f, 'ad_sets', 'adsets', 'ad_groups', 'rows', 'items');
+  const rawRows = pick(f, 'ad_sets', 'adsets', 'rows', 'items');
   const rows = Array.isArray(rawRows) ? rawRows.filter((r) => r && typeof r === 'object').map(normaliseRow) : [];
   rows.sort(byShortfallDesc);
 
@@ -758,8 +779,7 @@ function renderPerformance(pf) {
   if (!pf || typeof pf !== 'object') return;
   const body = $('findings-body');
   body.replaceChildren();
-  const range = pf.start && pf.end
-    ? (pf.start === pf.end ? fmtDay(pf.start) : `${fmtDay(pf.start).replace(/ \d{4}$/, '')} – ${fmtDay(pf.end)}`) : '';
+  const range = periodRange(pf.start, pf.end);
   $('findings-day').textContent = range;
   body.append(h('div', { class: 'f-title' }, h('h3', { class: 'f-campaign' }, String(pf.title ?? 'Performance')),
     pf.platform ? platformBadge(pf.platform) : null));
@@ -771,7 +791,7 @@ function renderPerformance(pf) {
   const rows = Array.isArray(pf.rows) ? pf.rows.filter((r) => r && typeof r === 'object') : [];
   if (rows.length) {
     const campaigns = pf.rows_are === 'campaigns';
-    const noun = campaigns ? 'Campaign' : rows.every((r) => r.platform === 'google_ads') ? 'Ad group' : 'Ad set';
+    const noun = campaigns ? 'Campaign' : 'Ad set';
     const head = h('tr', {}, h('th', { scope: 'col' }, noun), h('th', { scope: 'col' }, 'Spend'),
       h('th', { scope: 'col', class: 'col-optional' }, 'Revenue'), h('th', { scope: 'col', class: 'roas' }, 'ROAS'),
       h('th', { scope: 'col', class: 'col-optional' }, 'Purchases'));
@@ -794,7 +814,7 @@ function causeLine(f, causes) {
   const shared = pick(f, 'shared_creative', 'cause_creative') ?? (creatives.size === 1 ? [...creatives][0] : undefined);
   const spend = causes.reduce((s, r) => s + (r.spend ?? 0), 0);
   const revenue = causes.reduce((s, r) => s + (r.spend ?? 0) * (r.roas ?? 0), 0);
-  const noun = causes.every((r) => r.platform === 'google_ads') ? ['ad group', 'ad groups'] : ['ad set', 'ad sets'];
+  const noun = ['ad set', 'ad sets'];
   const line = h('p', { class: 'f-cause' }, h('strong', {}, plural(causes.length, ...noun)));
   if (shared) line.append(' running creative ', h('span', { class: 'creative' }, String(shared)));
   line.append(' caused the drop');
@@ -811,9 +831,10 @@ function findingsTable(rows, baseDays) {
     has('spend') && ['Spend', (r) => fmtInr(r.spend), ''],
     has('roas') && ['ROAS', (r) => fmtRoas(r.roas), 'roas', 'ROAS on the day'],
     has('baseline') && [`${baseDays}-day ROAS`, (r) => fmtRoas(r.baseline), 'col-optional'],
-    has('shortfall') && ['Shortfall', (r) => fmtInr(r.shortfall), '', `Revenue shortfall against the ${baseDays}-day ROAS`],
+    has('shortfall') && [`Revenue gap vs ${baseDays}-day ROAS`, (r) => fmtInr(r.shortfall), '',
+      `Revenue the day's spend would have brought at the ${baseDays}-day ROAS, minus the revenue it did bring`],
   ].filter(Boolean);
-  const noun = rows.every((r) => r.platform === 'google_ads') ? 'Ad group' : 'Ad set';
+  const noun = 'Ad set';
   const head = h('tr', {}, h('th', { scope: 'col' }, noun),
     cols.map(([label, , cls, tip]) => h('th', { scope: 'col', class: cls || null, title: tip }, label)));
   const body = rows.map((r) => {
@@ -828,7 +849,7 @@ function findingsTable(rows, baseDays) {
     return h('tr', { class: r.cause ? 'row-cause' : 'row-stable' }, nameCell, cells);
   });
   return h('table', { class: 'table' },
-    h('caption', { class: 'sr-only' }, `${noun}s, largest shortfall first. Rows marked Cause explain the drop.`),
+    h('caption', { class: 'sr-only' }, `${noun}s, largest revenue gap against the usual ROAS first. Rows marked Cause explain the drop.`),
     h('thead', {}, head), h('tbody', {}, body));
 }
 
@@ -841,6 +862,187 @@ function keyValues(obj) {
   return dl;
 }
 
+// ====================================================================== drill-down, breakdown, brief, fix plan
+
+const LEVEL_NOUNS = { campaign: 'Campaign', ad_set: 'Ad set', ad: 'Ad' };
+const FLAG_TAGS = { leak: ['tag-leak', 'Leak'], strong: ['tag-strong', 'Strong'] };
+// A fix's chip: advice is never something AdPilot can do; the rest follow the proposal made for them.
+const FIX_CHIPS = {
+  advice: ['chip-advice', 'Advice'], open: ['chip-open', 'Can do'], proposed: ['chip-waiting', 'Waiting for yes'],
+  done: ['chip-done', 'Done'], partial: ['chip-partial', 'Partly done'], failed: ['chip-failed', 'Failed'],
+  declined: ['chip-declined', 'Declined'], expired: ['chip-expired', 'Expired'],
+};
+// The fix status a proposal's state implies; PENDING/APPROVED/EXECUTING all still wait on the change.
+const PROPOSAL_TO_FIX = {
+  PENDING: 'proposed', APPROVED: 'proposed', EXECUTING: 'proposed', DONE: 'done', PARTIAL: 'partial',
+  FAILED: 'failed', DENIED: 'declined', EXPIRED: 'expired', SUPERSEDED: 'open',
+};
+
+function periodRange(start, end) {
+  if (!start || !end) return '';
+  return start === end ? fmtDay(start) : `${fmtDay(start).replace(/ \d{4}$/, '')} – ${fmtDay(end)}`;
+}
+
+function rowsOf(list) {
+  return Array.isArray(list) ? list.filter((r) => r && typeof r === 'object') : [];
+}
+
+function showInFindings(title, start, end) {
+  const body = $('findings-body');
+  body.replaceChildren();
+  $('findings-day').textContent = periodRange(start, end);
+  body.append(h('div', { class: 'f-title' }, h('h3', { class: 'f-campaign' }, String(title ?? ''))));
+  return body;
+}
+
+function changeCell(v) {
+  const n = num(v);
+  let tone = null;
+  if (n < 0) tone = 'chg-down';
+  else if (n > 0) tone = 'chg-up';
+  return h('td', { class: tone }, fmtPct(n));
+}
+
+/** One level down, this period against the one before: campaigns, ad sets or ads. */
+function renderDrilldown(d) {
+  if (!d || typeof d !== 'object') return;
+  const body = showInFindings(d.title ?? 'Drill-down', d.start, d.end);
+  const rows = rowsOf(d.rows);
+  const noun = LEVEL_NOUNS[d.level] ?? 'Item';
+  const ads = d.level === 'ad';
+  const before = String(d.compare_label ?? 'the period before');
+  if (rows.length) {
+    const head = h('tr', {}, h('th', { scope: 'col' }, noun), h('th', { scope: 'col' }, 'Spend'),
+      h('th', { scope: 'col', class: 'roas' }, 'ROAS'),
+      h('th', { scope: 'col', title: `ROAS change against ${before}` }, 'Change'),
+      ads ? h('th', { scope: 'col', class: 'col-optional', title: 'Times each person saw the ad, on average' }, 'Freq') : null);
+    const trs = rows.map((r) => h('tr', {},
+      h('td', { class: 'cell-name', title: [r.name, r.parent].filter(Boolean).join(', ') },
+        h('span', { class: 'row-title' }, ads ? String(r.name ?? '') : shortName(r.name)),
+        r.parent ? h('span', { class: 'row-sub' }, shortName(r.parent)) : null),
+      h('td', {}, fmtInr(r.spend)), h('td', {}, fmtRoas(r.roas)), changeCell(r.roas_change_pct),
+      ads ? h('td', { class: 'col-optional' }, num(r.frequency) === undefined ? '–' : num(r.frequency).toFixed(2)) : null));
+    body.append(h('table', { class: 'table' },
+      h('caption', { class: 'sr-only' }, `${noun}s for ${String(d.period ?? '')}, highest spend first, with the ROAS change against ${before}.`),
+      h('thead', {}, head), h('tbody', {}, trs)));
+  } else {
+    body.append(h('p', { class: 'f-note' }, 'Nothing delivered in this period.'));
+  }
+  body.append(h('p', { class: 'f-note' }, `${String(d.period ?? '')}, compared with ${before}. Simulated demo data.`));
+  pulse($('findings'), [{ opacity: 0.55 }, { opacity: 1 }], 400);
+}
+
+function shareBar(pct) {
+  const fill = h('span', { class: 'bar-fill' });
+  fill.style.width = `${Math.max(0, Math.min(100, num(pct) ?? 0))}%`; // CSSOM, not a style attribute: CSP-safe
+  return h('span', { class: 'bar', 'aria-hidden': 'true' }, fill);
+}
+
+/** Spend split by placement, age, gender, device or region, with leaks and strong slices tagged. */
+function renderBreakdown(b) {
+  if (!b || typeof b !== 'object') return;
+  const body = showInFindings(b.title ?? 'Breakdown', b.start, b.end);
+  const values = rowsOf(b.values);
+  if (values.length) {
+    const head = h('tr', {}, h('th', { scope: 'col' }, 'Slice'), h('th', { scope: 'col', class: 'col-share' }, 'Share of spend'),
+      h('th', { scope: 'col', class: 'roas' }, 'ROAS'),
+      h('th', { scope: 'col', class: 'col-optional', title: 'ROAS divided by the ROAS of all other slices' }, 'vs rest'));
+    const trs = values.map((v) => {
+      const tag = FLAG_TAGS[v.flag];
+      return h('tr', { class: v.flag === 'leak' ? 'row-cause' : null },
+        h('td', { class: 'cell-name', title: String(v.label ?? v.value ?? '') },
+          h('span', { class: 'row-title' }, String(v.label ?? v.value ?? '')),
+          tag ? h('span', { class: `tag ${tag[0]}` }, tag[1]) : null),
+        h('td', { class: 'col-share' }, shareBar(v.share_of_spend_pct), `${(num(v.share_of_spend_pct) ?? 0).toFixed(1)}%`),
+        h('td', { class: v.flag === 'leak' ? 'cell-bad' : null }, fmtRoas(v.roas)),
+        h('td', { class: 'col-optional' }, num(v.roas_vs_rest) === undefined ? '–' : `${num(v.roas_vs_rest).toFixed(2)}×`));
+    });
+    body.append(h('table', { class: 'table' },
+      h('caption', { class: 'sr-only' }, `Spend and ROAS by ${String(b.dimension ?? 'slice')}, ${String(b.period ?? '')}. Leak: a large share of spend at a much lower ROAS than the rest. Strong: a much higher ROAS than the rest.`),
+      h('thead', {}, head), h('tbody', {}, trs)));
+  }
+  if (b.note) body.append(h('p', { class: 'f-note' }, String(b.note)));
+  body.append(h('p', { class: 'f-note' }, `${String(b.period ?? '')}. Simulated demo data.`));
+  pulse($('findings'), [{ opacity: 0.55 }, { opacity: 1 }], 400);
+}
+
+function impactText(v) {
+  return num(v) === undefined ? 'not estimated' : `≈ ${fmtInr(v)}/day, estimate`;
+}
+
+function showPlanCard() {
+  const card = $('plan');
+  card.hidden = false;
+  pulse(card, [{ opacity: 0.55 }, { opacity: 1 }], 400);
+}
+
+function briefList(label, items) {
+  if (!items.length) return null;
+  return h('section', { class: 'brief-group', 'aria-label': label },
+    h('h3', { class: 'brief-head' }, label),
+    h('ol', { class: 'brief-list' }, items.map((i) => h('li', {},
+      h('span', { class: 'brief-text' }, String(i.headline ?? '')),
+      h('span', { class: 'brief-meta' }, impactText(i.impact_inr_per_day),
+        i.fix_id ? h('span', { class: 'chip chip-id', title: `Fix ${i.fix_id} in the plan below` }, String(i.fix_id)) : null)))));
+}
+
+/** The morning brief, above the plan it produced: account line, issues, opportunities, what needs nothing. */
+function renderBrief(b) {
+  if (!b || typeof b !== 'object') return;
+  const box = $('plan-brief');
+  box.replaceChildren();
+  const a = b.account && typeof b.account === 'object' ? b.account : {};
+  box.append(h('p', { class: 'brief-account' }, `Yesterday ${fmtInr(a.spend)} at ROAS `, h('strong', {}, fmtRoas(a.roas)),
+    ` vs ${fmtRoas(a.baseline_roas)} the 7 days before `, h('span', { class: num(a.roas_change_pct) < 0 ? 'chg-down' : 'chg-up' }, `(${fmtPct(a.roas_change_pct)})`), '.'));
+  box.append(briefList('Issues', rowsOf(b.issues)), briefList('Opportunities', rowsOf(b.opportunities)));
+  const healthy = Array.isArray(b.healthy_campaigns) ? b.healthy_campaigns : [];
+  if (healthy.length) box.append(h('p', { class: 'f-note' }, `Nothing to fix: ${healthy.join(', ')}.`));
+  $('plan-aside').textContent = b.day ? `Brief for ${fmtDay(b.day)}` : '';
+  showPlanCard();
+}
+
+function fixChip(x) {
+  const [cls, text] = FIX_CHIPS[x.actionable ? x.status : 'advice'] ?? FIX_CHIPS.open;
+  return h('span', { class: `chip ${cls}`, 'data-fix': x.fix_id }, text);
+}
+
+/** The ranked fix plan. A new plan (other scope or fixes) drops the brief above it; a status update keeps it. */
+function renderPlan(plan) {
+  if (!plan || typeof plan !== 'object') return;
+  const fixes = rowsOf(plan.fixes);
+  const key = `${plan.scope}|${fixes.map((x) => `${x.fix_id}:${x.title}`).join('|')}`;
+  if (key !== state.planKey) {
+    $('plan-brief').replaceChildren();
+    $('plan-aside').textContent = String(plan.scope ?? '');
+    state.planKey = key;
+  }
+  state.plan = { ...plan, fixes };
+  const box = $('plan-list');
+  box.replaceChildren();
+  if (!fixes.length) {
+    box.append(h('p', { class: 'f-note' }, `${String(plan.scope ?? 'This scope')}: nothing to fix.`));
+  } else {
+    box.append(h('ol', { class: 'fix-list', 'aria-label': `Fixes for ${String(plan.scope ?? '')}, biggest estimated gain first` },
+      fixes.map((x) => h('li', { class: 'fix' },
+        h('span', { class: 'fix-id' }, String(x.fix_id ?? '')),
+        h('span', { class: 'fix-main' }, h('span', { class: 'fix-title' }, String(x.title ?? '')),
+          h('span', { class: 'fix-sub' }, [x.campaign_name, impactText(x.impact_inr_per_day)].filter(Boolean).join(' · '))),
+        fixChip(x)))));
+    box.append(h('p', { class: 'f-note' }, 'Estimates from the last 7 to 14 days. Each change gets its own yes; advice is done in Ads Manager.'));
+  }
+  showPlanCard();
+}
+
+/** A proposal update moves the chip of the fix it was made for, without waiting for a new plan message. */
+function syncPlanChips(p) {
+  if (!state.plan || !p?.id) return;
+  const fix = state.plan.fixes.find((x) => x.proposal_id === p.id);
+  const status = PROPOSAL_TO_FIX[p.state];
+  if (!fix || !status || fix.status === status) return;
+  renderPlan({ ...state.plan, fixes: state.plan.fixes.map((x) => (x === fix
+    ? { ...x, status, proposal_id: status === 'open' ? null : x.proposal_id } : x)) });
+}
+
 // ====================================================================== approval card
 
 function platformsOf(p) {
@@ -849,7 +1051,6 @@ function platformsOf(p) {
 }
 
 function objectNoun(items) {
-  if (items.length && items.every((i) => i.platform === 'google_ads')) return ['ad group', 'ad groups'];
   if (items.every((i) => i.platform === 'meta')) return ['ad set', 'ad sets'];
   return ['item', 'items'];
 }
@@ -859,8 +1060,18 @@ function actionOf(items) {
   return actions.size === 1 ? [...actions][0] : 'MIXED';
 }
 
+/** Rupees a day moved, when a proposal is a budget move: two budgets, one down and one up by the same amount. */
+function shiftAmount(items) {
+  if (items.length !== 2 || items.some((i) => i.action !== 'SET_BUDGET')) return undefined;
+  const deltas = items.map((i) => (num(i.new_daily_budget_minor) ?? 0) - (num(i.before_daily_budget_minor) ?? Number.NaN));
+  if (!deltas.every(Number.isFinite) || deltas[0] + deltas[1] !== 0 || deltas[0] === 0) return undefined;
+  return Math.abs(deltas[0]) / 100;
+}
+
 function proposalQuestion(p) {
   const items = p.items ?? [];
+  const moved = shiftAmount(items);
+  if (moved !== undefined) return `Move ${fmtInr(moved)} a day?`;
   const what = plural(items.length, ...objectNoun(items));
   switch (actionOf(items)) {
     case 'PAUSE': return `Pause ${what}?`;
@@ -874,6 +1085,8 @@ function doneSummary(p) {
   const items = p.items ?? [];
   const done = items.filter((i) => i.result === 'done' || i.result === 'skipped_already');
   if (!done.length) return 'Nothing needed changing';
+  const moved = shiftAmount(items);
+  if (moved !== undefined && done.length === 2) return `${fmtInr(moved)} a day moved on ${platformsOf(p)}`;
   const what = plural(done.length, ...objectNoun(done));
   const verb = { PAUSE: 'paused', ACTIVATE: 'reactivated', SET_BUDGET: 'budget changed' }[actionOf(done)] ?? 'changed';
   return `${what} ${verb} on ${platformsOf(p)}`;
@@ -934,7 +1147,11 @@ function setProposal(p) {
   renderApproval({ isNew });
 }
 
-function actionCell(item) {
+function actionCell(item, shift) {
+  if (shift) {
+    const down = num(item.new_daily_budget_minor) < num(item.before_daily_budget_minor);
+    return [icon('sliders'), down ? 'From' : 'To'];
+  }
   if (item.action === 'PAUSE') return [icon('pause'), 'Pause'];
   if (item.action === 'ACTIVATE') return [icon('play'), 'Turn on'];
   if (item.action === 'SET_BUDGET') return [icon('sliders'), 'Budget'];
@@ -942,7 +1159,7 @@ function actionCell(item) {
 }
 
 /** One tight line per item: action, short name, then either the facts (before) or the result (after). */
-function itemRow(item, ds) {
+function itemRow(item, ds, shift = false) {
   const facts = [];
   const budget = num(item.before_daily_budget_minor);
   const newBudget = num(item.new_daily_budget_minor);
@@ -967,7 +1184,7 @@ function itemRow(item, ds) {
     tail = h('span', { class: 'item-sub' }, [...facts, PLATFORM_NAMES[item.platform] ?? item.platform].filter(Boolean).join(' · '));
   }
   return h('li', { class: 'item', title: tip },
-    h('span', { class: 'item-action' }, actionCell(item)),
+    h('span', { class: 'item-action' }, actionCell(item, shift)),
     h('span', { class: 'item-name' }, shortName(full)),
     tail);
 }
@@ -997,12 +1214,31 @@ function deniedLine(p) {
   return h('p', { class: 'a-heard' }, h('q', {}, String(rec.text)), meta ? h('span', {}, `· ${meta}`) : null);
 }
 
-function burnLine(items) {
-  const perDay = items
-    .filter((i) => i.action === 'PAUSE')
-    .reduce((s, i) => s + (num(i.before_daily_budget_minor) ?? 0), 0) / 100;
-  if (perDay <= 0) return null;
-  return h('p', { class: 'a-burn' }, 'Pausing stops up to ', h('strong', {}, `${fmtInr(perDay)} a day`), ' of spend.');
+/** One money line under a pause: the same "spend not returned as revenue" figure the plan or the diagnosis shows
+ * (never a third rupee figure), else the ad sets' plain daily budget. */
+function burnLine(p, items) {
+  const pauses = items.filter((i) => i.action === 'PAUSE');
+  if (!pauses.length) return null;
+  const lost = notReturned(p, pauses);
+  if (lost) {
+    return h('p', { class: 'a-burn' }, `Spend not returned as revenue ${lost.when}: `, h('strong', {}, fmtInr(lost.inr)), '.');
+  }
+  const budget = pauses.reduce((s, i) => s + (num(i.before_daily_budget_minor) ?? 0), 0) / 100;
+  if (budget <= 0) return null;
+  return h('p', { class: 'a-burn' }, `Daily budget of ${pauses.length === 1 ? 'this ad set' : 'these ad sets'}: `,
+    h('strong', {}, fmtInr(budget)), '.');
+}
+
+/** { inr, when } from the plan fix this proposal was made for, or from the diagnosis whose causes it pauses. */
+function notReturned(p, pauses) {
+  const fix = state.plan?.fixes?.find((x) => x.proposal_id === p.id && x.kind === 'pause_adsets');
+  if (fix && num(fix.impact_inr_per_day) > 0) return { inr: num(fix.impact_inr_per_day), when: 'yesterday' };
+  const f = state.findings;
+  const loss = num(f?.cause_impact?.net_loss);
+  if (!(loss > 0) || !Array.isArray(f.ad_sets)) return null;
+  const causes = new Set(f.ad_sets.filter((r) => r?.is_cause).map((r) => String(r.name)));
+  const same = causes.size === pauses.length && pauses.every((i) => causes.has(String(i.name)));
+  return same ? { inr: loss, when: f.target_day ? `on ${fmtDay(f.target_day).replace(/ \d{4}$/, '')}` : 'on the day' } : null;
 }
 
 /** The countdown sits in the card's header, outside its aria-live region so the ticking is not read out. */
@@ -1108,11 +1344,11 @@ function renderApproval({ isNew = false } = {}) {
     kids.push(heardLine(p));
   }
   if (ds === 'DENIED') kids.push(deniedLine(p));
-  kids.push(h('ul', { class: 'items', 'aria-label': 'Changes in this proposal' }, items.map((i) => itemRow(i, ds))));
+  kids.push(h('ul', { class: 'items', 'aria-label': 'Changes in this proposal' }, items.map((i) => itemRow(i, ds, shiftAmount(items) !== undefined))));
 
   if (ds === 'PENDING') {
     $('approval-timer').append(countdownBlock(p));
-    kids.push(burnLine(items));
+    kids.push(burnLine(p, items));
   }
   if (ds === 'PENDING' || ds === 'APPROVED') {
     const question = proposalQuestion(p).replace(/\?$/, '');
